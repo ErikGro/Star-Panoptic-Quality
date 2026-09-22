@@ -10,7 +10,6 @@ import numpy.typing as npt
 
 ### Utility Functions
 
-
 def IoU(a: SegmentMask, b: SegmentMask) -> float:
     """Intersection over Union. If union is empty, return 0."""
 
@@ -43,7 +42,7 @@ def union(segments: Iterable[SegmentMask]) -> SegmentMask:
     return reduce(operator.ior, iterator, first.copy())
 
 
-def union_iou(component: Component, masks: SegmentMasks) -> float:
+def component_iou(component: Component, masks: SegmentMasks) -> float:
     """Union-IoU: the IoU of the center and the union of all leaves."""
 
     return IoU(masks[component.center], masks.union(component.leaves))
@@ -136,9 +135,30 @@ class CandidateGraph:
 
 @dataclass(frozen=True)
 class PCQResult:
+    masks: SegmentMasks
     components: frozenset[Component]
     unmatched_prediction_segments: frozenset[SegmentId]
     unmatched_ground_truth_segments: frozenset[SegmentId]
+
+    ### Metric
+
+    @cached_property
+    def pcq(self) -> float:
+        return self.sq * self.rq
+
+    @cached_property
+    def sq(self) -> float:
+        """Average IoU of components."""
+
+        return reduce(lambda acc, component: acc + component_iou(component, self.masks), self.components, 0) / self.num_components
+
+    @cached_property
+    def rq(self) -> float:
+        """#components over #components + 0.5 #FP + 0.5 #FN"""
+
+        return self.num_components / (self.num_components + 0.5 * self.num_unmatched_prediction_segments + self.num_unmatched_ground_truth_segments)
+
+    ### Components
 
     @cached_property
     def component_counts(self) -> Counter[ComponentKind]:
@@ -264,6 +284,7 @@ def make_component(
 
 
 def build_result(
+    masks: SegmentMasks,
     graph: CandidateGraph,
     ground_truth_ids: frozenset[SegmentId],
     prediction_ids: frozenset[SegmentId],
@@ -278,6 +299,7 @@ def build_result(
     matched = graph.incoming.keys() | graph.outgoing.keys()
 
     return PCQResult(
+        masks=masks,
         components=components,
         unmatched_ground_truth_segments=ground_truth_ids - matched,
         unmatched_prediction_segments=prediction_ids - matched,
@@ -289,7 +311,7 @@ def evaluate_pcq(
     ground_truth_ids: frozenset[SegmentId],
     prediction_ids: frozenset[SegmentId],
 ) -> PCQResult:
-    """Computes PCQ."""
+    """Computes PCQ for a *single class* given two instance label maps where integers numbers correspond distinct segments."""
 
     # 1. Construct directed & weighted center candidates graph
     candidate_graph = CandidateGraph()
@@ -357,7 +379,7 @@ def evaluate_pcq(
             remove_incoming_edges(candidate_graph, seg)
 
     # 4. Construct Result
-    return build_result(candidate_graph, ground_truth_ids, prediction_ids)
+    return build_result(masks, candidate_graph, ground_truth_ids, prediction_ids)
 
 
 __all__ = [

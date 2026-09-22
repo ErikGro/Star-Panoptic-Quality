@@ -16,3 +16,11 @@ uv run ruff format .       # format
 uv run pyrefly check       # type check
 uv run pytest              # tests
 ```
+
+## TODOs
+- [ ] We need to be able to compute/query Semantic Quality scores from PCQ Result
+- [ ] Add 1D integration tests
+- [ ] Add usage example to README
+- [ ] Add wrapper code to support COCO formatted panoptic segmentation maps
+- [ ] Create performance tests for computing pcq on set of segmentation maps
+- [ ] Add plot module which takes an array of PCQResult objects and plots e.g. distributions
