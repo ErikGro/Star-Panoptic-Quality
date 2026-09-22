@@ -1,51 +1,21 @@
-import operator
+from __future__ import annotations
+
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from functools import cached_property, reduce
-from typing import Literal, NewType, cast
+from functools import cached_property
+from typing import Literal, NewType
 
 import numpy as np
 import numpy.typing as npt
 
 ### Utility Functions
 
-def IoU(a: SegmentMask, b: SegmentMask) -> float:
-    """Intersection over Union. If union is empty, return 0."""
 
-    union_count = np.count_nonzero(a | b)
-
-    if union_count == 0:
-        return 0.0
-
-    return np.count_nonzero(a & b) / union_count
-
-
-def intersection_over_first(a: SegmentMask, b: SegmentMask) -> float:
-    """Intersection over first segment. If first segment is empty, return 0."""
-
-    if np.count_nonzero(a) == 0:
-        return 0
-
-    return np.count_nonzero(a & b) / np.count_nonzero(a)
-
-
-def union(segments: Iterable[SegmentMask]) -> SegmentMask:
-    """Union of all segments. Raises ValueError if `segments` is empty."""
-
-    iterator = iter(segments)
-    first = next(iterator, None)
-
-    if first is None:
-        raise ValueError("union of no segments is undefined (unknown shape)")
-
-    return reduce(operator.ior, iterator, first.copy())
-
-
-def component_iou(component: Component, masks: SegmentMasks) -> float:
+def component_iou(component: Component, overlaps: Overlaps) -> float:
     """Union-IoU: the IoU of the center and the union of all leaves."""
 
-    return IoU(masks[component.center], masks.union(component.leaves))
+    return overlaps.union_iou(component.center, component.leaves)
 
 
 ### Types
@@ -54,14 +24,26 @@ SegmentId = NewType("SegmentId", int)
 
 SegmentMask = npt.NDArray[np.bool_]  # binary mask
 
+SegmentLabels = npt.NDArray[np.int32]  # 0 = background, > 0 = segment id
 
-@dataclass(frozen=True)
-class Edge:
-    """Directed and weighted edge pointing towards center."""
 
-    leaf: SegmentId
-    center: SegmentId
-    weight: float
+@dataclass(frozen=True, slots=True)
+class PredictionMap:
+    """Predicted segments of a single class. Non-overlapping by construction."""
+
+    labels: SegmentLabels
+
+
+@dataclass(frozen=True, slots=True)
+class GroundTruthMap:
+    """Annotated segments of a single class, plus the regions that modify scoring.
+
+    void:  unlabeled or out-of-class-taxonomy pixels — excluded from IoU,
+           and suppress an unmatched prediction that lies mostly inside them.
+    """
+
+    labels: SegmentLabels
+    void: SegmentMask | None = None
 
 
 ComponentKind = Literal["clean", "split", "merge"]
@@ -101,23 +83,71 @@ class MergeComponent:
 Component = CleanComponent | SplitComponent | MergeComponent
 
 
-@dataclass(frozen=True)
-class SegmentMasks:
-    """Pixel data for segments, kept out of the graph so ids stay hashable."""
+def intersection_counts(
+    ground_truth: SegmentLabels, prediction: SegmentLabels
+) -> npt.NDArray[np.int64]:
+    """counts[g, p] = number of pixels labelled g in ground truth and p in prediction.
+    Row and column 0 are background.
 
-    shape: tuple[int, ...]
-    masks: Mapping[SegmentId, SegmentMask]
+    The table is sized by the largest label id, so ids are expected to be dense;
+    sparse large ids allocate a correspondingly large dense table.
+    """
 
-    def __getitem__(self, segment: SegmentId) -> SegmentMask:
-        return self.masks[segment]
+    num_ground_truth = int(ground_truth.max()) + 1
+    num_prediction = int(prediction.max()) + 1
 
-    def union(self, segments: Iterable[SegmentId]) -> SegmentMask:
-        masks = [self[segment] for segment in segments]
+    flat = ground_truth.ravel().astype(np.int64) * num_prediction + prediction.ravel()
+    counts = np.bincount(flat, minlength=num_ground_truth * num_prediction)
 
-        if not masks:
-            return np.zeros(self.shape, dtype=np.bool_)
+    return counts.reshape(num_ground_truth, num_prediction)
 
-        return union(masks)
+
+@dataclass(frozen=True, eq=False)
+class Overlaps:
+    """Pixel-count contingency table between the two label maps, plus areas.
+
+    Prediction ids are offset by `offset` so ground-truth and prediction ids
+    never share an integer; `offset` is larger than every ground-truth id.
+    """
+
+    counts: npt.NDArray[np.int64]  # (num_gt + 1, num_pred + 1)
+    ground_truth_area: npt.NDArray[np.int64]  # counts.sum(axis=1)
+    prediction_area: npt.NDArray[np.int64]  # counts.sum(axis=0)
+    offset: int  # prediction id = raw label + offset
+
+    def area(self, segment: SegmentId) -> int:
+        if segment >= self.offset:
+            return int(self.prediction_area[segment - self.offset])
+        return int(self.ground_truth_area[segment])
+
+    def _pair_count(self, a: SegmentId, b: SegmentId) -> int:
+        """counts entry for a ground-truth / prediction pair, in either order."""
+
+        if (a >= self.offset) == (b >= self.offset):
+            raise ValueError(f"expected one ground-truth and one prediction id, got {a} and {b}")
+
+        if a >= self.offset:
+            return int(self.counts[b, a - self.offset])
+        return int(self.counts[a, b - self.offset])
+
+    def union_iou(self, center: SegmentId, leaves: Iterable[SegmentId]) -> float:
+        """IoU of the center against the union of its leaves.
+
+        Leaves are all from the opposite map to the center and are
+        non-overlapping, so the union's area and its intersection with the
+        center are plain sums over the contingency table.
+        """
+
+        leaves_area = 0
+        intersection = 0
+        for leaf in leaves:
+            leaves_area += self.area(leaf)
+            intersection += self._pair_count(center, leaf)
+
+        denom = self.area(center) + leaves_area - intersection
+        if denom == 0:
+            return 0.0
+        return intersection / denom
 
 
 @dataclass
@@ -129,13 +159,13 @@ class CandidateGraph:
     so no segment can give more than half its area to two disjoint segments.
     """
 
-    incoming: dict[SegmentId, set[Edge]] = field(default_factory=dict)  # by center
-    outgoing: dict[SegmentId, Edge] = field(default_factory=dict)  # by leaf
+    incoming: dict[SegmentId, set[SegmentId]] = field(default_factory=dict)  # center -> leaves
+    outgoing: dict[SegmentId, SegmentId] = field(default_factory=dict)  # leaf -> center
 
 
 @dataclass(frozen=True)
 class PCQResult:
-    masks: SegmentMasks
+    overlaps: Overlaps = field(compare=False)  # lookup table; excluded from result equality
     components: frozenset[Component]
     unmatched_prediction_segments: frozenset[SegmentId]
     unmatched_ground_truth_segments: frozenset[SegmentId]
@@ -148,15 +178,33 @@ class PCQResult:
 
     @cached_property
     def sq(self) -> float:
-        """Average IoU of components."""
+        """Average IoU of components; 1 for empty-vs-empty, 0 when only FP/FN exist."""
 
-        return reduce(lambda acc, component: acc + component_iou(component, self.masks), self.components, 0) / self.num_components
+        if not self.components:
+            has_segments = bool(
+                self.unmatched_prediction_segments or self.unmatched_ground_truth_segments
+            )
+            return 0.0 if has_segments else 1.0
+
+        return sum(component_iou(c, self.overlaps) for c in self.components) / self.num_components
 
     @cached_property
     def rq(self) -> float:
-        """#components over #components + 0.5 #FP + 0.5 #FN"""
+        """#components over #components + 0.5 #FP + 0.5 #FN; 1 for empty-vs-empty.
 
-        return self.num_components / (self.num_components + 0.5 * self.num_unmatched_prediction_segments + self.num_unmatched_ground_truth_segments)
+        Component-anchored: each clean/split/merge group counts as one component, so
+        `num_components + unmatched` does not partition the ground-truth segments. This
+        is deliberately distinct from vertex-anchored panoptic quality.
+        """
+
+        denominator = (
+            self.num_components
+            + 0.5 * self.num_unmatched_prediction_segments
+            + 0.5 * self.num_unmatched_ground_truth_segments
+        )
+        if denominator == 0:
+            return 1.0
+        return self.num_components / denominator
 
     ### Components
 
@@ -176,62 +224,58 @@ class PCQResult:
     def num_unmatched_ground_truth_segments(self) -> int:
         return len(self.unmatched_ground_truth_segments)
 
-    ### Split/Merge Edges
 
-    @property
-    def num_extra_split_edges(self):
-        return len(self.components)
+def add_edge(graph: CandidateGraph, leaf: SegmentId, center: SegmentId) -> None:
+    """Point `leaf` at `center`.
 
-    @property
-    def num_extra_merge_edges(self):
-        return len(self.components)
-
-
-def add_edge(graph: CandidateGraph, edge: Edge) -> None:
-    existing = graph.outgoing.get(edge.leaf)
-    if existing is not None:
-        raise ValueError(
-            f"segment {edge.leaf} already has center {existing.center}, "
-            f"cannot also point at {edge.center}"
-        )
-
-    graph.outgoing[edge.leaf] = edge
-    graph.incoming.setdefault(edge.center, set()).add(edge)
-
-
-def remove_edge(graph: CandidateGraph, edge: Edge) -> None:
-    if graph.outgoing.get(edge.leaf) != edge:
-        raise KeyError(f"edge {edge.leaf} -> {edge.center} is not in the graph")
-
-    del graph.outgoing[edge.leaf]
-
-    centers = graph.incoming[edge.center]
-    centers.remove(edge)
-    if not centers:
-        del graph.incoming[edge.center]
-
-
-def remove_outgoing_edge(graph: CandidateGraph, leaf: SegmentId) -> Edge | None:
-    """Remove the (at most one) edge out of `leaf`, so it stops having a center.
-    Returns the removed edge, or None if there was none.
+    The ValueError is unreachable for label-map inputs: segments within a side cannot
+    overlap, so none can give more than half its area to two of them. It guards a
+    hand-built graph, not this pipeline.
     """
 
-    edge = graph.outgoing.get(leaf)
+    existing = graph.outgoing.get(leaf)
+    if existing is not None:
+        raise ValueError(
+            f"segment {leaf} already has center {existing}, cannot also point at {center}"
+        )
 
-    if edge is None:
+    graph.outgoing[leaf] = center
+    graph.incoming.setdefault(center, set()).add(leaf)
+
+
+def remove_edge(graph: CandidateGraph, leaf: SegmentId, center: SegmentId) -> None:
+    if graph.outgoing.get(leaf) != center:
+        raise KeyError(f"edge {leaf} -> {center} is not in the graph")
+
+    del graph.outgoing[leaf]
+
+    leaves = graph.incoming[center]
+    leaves.remove(leaf)
+    if not leaves:
+        del graph.incoming[center]
+
+
+def remove_outgoing_edge(graph: CandidateGraph, leaf: SegmentId) -> SegmentId | None:
+    """Remove the (at most one) edge out of `leaf`, so it stops having a center.
+    Returns the former center, or None if there was none.
+    """
+
+    center = graph.outgoing.get(leaf)
+
+    if center is None:
         return None
 
-    remove_edge(graph, edge)
-    return edge
+    remove_edge(graph, leaf, center)
+    return center
 
 
-def remove_incoming_edges(graph: CandidateGraph, center: SegmentId) -> frozenset[Edge]:
+def remove_incoming_edges(graph: CandidateGraph, center: SegmentId) -> frozenset[SegmentId]:
     """Remove every edge pointing at `center`, so it stops being a center."""
 
     removed = frozenset(graph.incoming.get(center, ()))
 
-    for edge in removed:
-        remove_edge(graph, edge)
+    for leaf in removed:
+        remove_edge(graph, leaf, center)
 
     return removed
 
@@ -245,27 +289,23 @@ def degree_out(graph: CandidateGraph, segment: SegmentId) -> int:
 
 
 def center_of(graph: CandidateGraph, segment: SegmentId) -> SegmentId | None:
-    edge = graph.outgoing.get(segment)
-    return None if edge is None else edge.center
+    return graph.outgoing.get(segment)
 
 
 def leaves_of(graph: CandidateGraph, segment: SegmentId) -> frozenset[SegmentId]:
-    return frozenset(edge.leaf for edge in graph.incoming.get(segment, ()))
+    return frozenset(graph.incoming.get(segment, ()))
 
 
-def larger_segment(masks: SegmentMasks, first: SegmentId, second: SegmentId) -> SegmentId:
+def larger_segment(overlaps: Overlaps, first: SegmentId, second: SegmentId) -> SegmentId:
     """The larger of the two segments by area. Ties go to `first`."""
 
-    if np.count_nonzero(masks[first]) >= np.count_nonzero(masks[second]):
-        return first
-    else:
-        return second
+    return first if overlaps.area(first) >= overlaps.area(second) else second
 
 
 def make_component(
     center: SegmentId,
     leaves: frozenset[SegmentId],
-    prediction_ids: frozenset[SegmentId],
+    offset: int,
 ) -> Component:
     """The single place components are built, so `kind` cannot disagree
     with the shape of the data it describes.
@@ -277,60 +317,102 @@ def make_component(
     if len(leaves) == 1:
         return CleanComponent(center=center, leaf=next(iter(leaves)))
 
-    if center in prediction_ids:
+    if center >= offset:
         return MergeComponent(center=center, leaves=leaves)
 
     return SplitComponent(center=center, leaves=leaves)
 
 
 def build_result(
-    masks: SegmentMasks,
+    overlaps: Overlaps,
     graph: CandidateGraph,
     ground_truth_ids: frozenset[SegmentId],
     prediction_ids: frozenset[SegmentId],
 ) -> PCQResult:
     """Read components and unmatched segments off a path-free graph."""
 
+    # Regression guard, not a runtime risk: every step only removes edges, so degrees
+    # are monotone and a non-conflicted segment can never become both a center and a leaf.
+    path_segments = graph.incoming.keys() & graph.outgoing.keys()
+    if path_segments:
+        raise ValueError(f"graph still contains path segments (center and leaf): {path_segments}")
+
     components = frozenset(
-        make_component(center, leaves_of(graph, center), prediction_ids)
+        make_component(center, leaves_of(graph, center), overlaps.offset)
         for center in graph.incoming
     )
 
     matched = graph.incoming.keys() | graph.outgoing.keys()
 
     return PCQResult(
-        masks=masks,
+        overlaps=overlaps,
         components=components,
         unmatched_ground_truth_segments=ground_truth_ids - matched,
         unmatched_prediction_segments=prediction_ids - matched,
     )
 
 
-def evaluate_pcq(
-    masks: SegmentMasks,
-    ground_truth_ids: frozenset[SegmentId],
-    prediction_ids: frozenset[SegmentId],
-) -> PCQResult:
-    """Computes PCQ for a *single class* given two instance label maps where integers numbers correspond distinct segments."""
+def evaluate_pcq(ground_truth: GroundTruthMap, prediction: PredictionMap) -> PCQResult:
+    """Computes PCQ for a *single class* given two instance label maps where integers
+    numbers correspond distinct segments."""
 
-    # 1. Construct directed & weighted center candidates graph
+    if ground_truth.void is not None:
+        raise NotImplementedError("void regions are not yet supported")
+
+    if ground_truth.labels.shape != prediction.labels.shape:
+        raise ValueError(
+            f"ground truth shape {ground_truth.labels.shape} != "
+            f"prediction shape {prediction.labels.shape}"
+        )
+
+    if ground_truth.labels.min() < 0 or prediction.labels.min() < 0:
+        raise ValueError("labels must be non-negative (0 = background, > 0 = segment id)")
+
+    # Pixel-count contingency table; every overlap, area and union-IoU below is a
+    # sum over it. Prediction ids are offset past every ground-truth id so the
+    # two sets never share an integer in the graph.
+    counts = intersection_counts(ground_truth.labels, prediction.labels)
+    offset = counts.shape[0]
+    overlaps = Overlaps(counts, counts.sum(axis=1), counts.sum(axis=0), offset)
+
+    ground_truth_ids = frozenset(
+        SegmentId(g) for g in range(1, counts.shape[0]) if overlaps.ground_truth_area[g] > 0
+    )
+    prediction_ids = frozenset(
+        SegmentId(p + offset) for p in range(1, counts.shape[1]) if overlaps.prediction_area[p] > 0
+    )
+
+    # 1. Construct directed center candidates graph. over_ground_truth[g, p] = |g ∩ p| /
+    # |g| and over_prediction[g, p] = |g ∩ p| / |p|; an edge exists where a ratio > 0.5.
+    # The `where=` guard replaces a per-pair zero-area check (a zero-area segment can
+    # never exceed the threshold, so it produces no edges).
     candidate_graph = CandidateGraph()
-    # We store bidirectional edges already here to disambiguate in step 2
-    bidirectional_edges: set[tuple[SegmentId, SegmentId]] = set()
 
-    # non-overlap property -> there cannot be edges between segments within the same set
-    for g in ground_truth_ids:
-        for p in prediction_ids:  # O(n^2)
-            IoG = intersection_over_first(masks[g], masks[p])
-            if IoG > 0.5:
-                add_edge(candidate_graph, Edge(g, p, IoG))
+    inner = counts[1:, 1:]
+    over_ground_truth = np.divide(
+        inner,
+        overlaps.ground_truth_area[1:, None],
+        out=np.zeros(inner.shape),
+        where=overlaps.ground_truth_area[1:, None] > 0,
+    )
+    over_prediction = np.divide(
+        inner,
+        overlaps.prediction_area[None, 1:],
+        out=np.zeros(inner.shape),
+        where=overlaps.prediction_area[None, 1:] > 0,
+    )
 
-            IoP = intersection_over_first(masks[p], masks[g])
-            if IoP > 0.5:
-                add_edge(candidate_graph, Edge(p, g, IoP))
+    for row, column in np.argwhere(over_ground_truth > 0.5):
+        add_edge(candidate_graph, SegmentId(int(row) + 1), SegmentId(int(column) + 1 + offset))
 
-            if IoP > 0.5 and IoG > 0.5:
-                bidirectional_edges.add((g, p))
+    for row, column in np.argwhere(over_prediction > 0.5):
+        add_edge(candidate_graph, SegmentId(int(column) + 1 + offset), SegmentId(int(row) + 1))
+
+    # bidirectional edges are disambiguated in step 2
+    bidirectional_edges: set[tuple[SegmentId, SegmentId]] = {
+        (SegmentId(int(row) + 1), SegmentId(int(column) + 1 + offset))
+        for row, column in np.argwhere((over_ground_truth > 0.5) & (over_prediction > 0.5))
+    }
 
     # 2. Disambiguate bidirectional edges by definig center
     # Each segment can be either a center or a leaf - never both
@@ -346,10 +428,9 @@ def evaluate_pcq(
         elif prediction_degree > 1 and ground_truth_degree == 1:
             center = prediction_segment
         else:
-            # Either a clean 1:1 match or both center several leaves.
-            # Break by area: the larger segment becomes the center.
-            # This can be globally suboptimal.
-            center = larger_segment(masks, ground_truth_segment, prediction_segment)
+            # Either a clean 1:1 match or both center several leaves. Break by area;
+            # exact ties resolve to the ground truth (larger_segment favours `first`).
+            center = larger_segment(overlaps, ground_truth_segment, prediction_segment)
 
         # `center` keeps its incoming edges; dropping its outgoing edge is what
         # stops it from also being a leaf.
@@ -362,36 +443,61 @@ def evaluate_pcq(
         for segment in ground_truth_ids.union(prediction_ids)
         if degree_in(candidate_graph, segment) >= 1 and degree_out(candidate_graph, segment) == 1
     ]
-    for seg in sorted(conflicted_segments, key=lambda x: np.count_nonzero(x)):  # reverse?
+    # Resolve the segments with the most leaves at stake first; order matters because
+    # resolving one changes the leaves a later one sees (chains of three or more).
+    order = sorted(conflicted_segments, key=lambda s: degree_in(candidate_graph, s), reverse=True)
+    for seg in order:
         if degree_in(candidate_graph, seg) == 0 or degree_out(candidate_graph, seg) == 0:
             continue  # solved by an earlier step
-        seg_center = cast(SegmentId, center_of(candidate_graph, seg))  # can this throw?
+        seg_center = center_of(candidate_graph, seg)
+        if seg_center is None:
+            continue
         seg_leaf_candidates = leaves_of(candidate_graph, seg)
-        seg_center_leaf_candidates = leaves_of(candidate_graph, seg_center)
-        leaf_IoU = IoU(masks[seg_center], masks.union(seg_center_leaf_candidates) | masks[seg])
-        center_IoU = IoU(masks[seg_center], masks.union(seg_center_leaf_candidates)) + IoU(
-            masks[seg], masks.union(seg_leaf_candidates)
-        )
+        other_leaves = leaves_of(candidate_graph, seg_center) - {seg}
 
-        if center_IoU > leaf_IoU:
-            remove_outgoing_edge(candidate_graph, seg)
+        # Both branches change PCQ = Σ IoU / (N + ½FP + ½FN); pick the larger local
+        # ratio (cross-multiplied to avoid dividing). Greedy: comparing local ratios
+        # equals maximising PCQ only when this component is the whole image, i.e. the
+        # rest of the graph contributes nothing to the global ratio.
+        orphaned = sum(1 for leaf in seg_leaf_candidates if degree_in(candidate_graph, leaf) == 0)
+
+        # merge: fold seg into seg_center (one component); seg's own pure leaves become
+        # unmatched.
+        merge_numerator = overlaps.union_iou(seg_center, other_leaves | {seg})
+        merge_denominator = 1 + 0.5 * orphaned
+
+        # split: seg keeps its leaves as its own component; seg_center keeps the rest.
+        split_numerator = overlaps.union_iou(seg_center, other_leaves) + overlaps.union_iou(
+            seg, seg_leaf_candidates
+        )
+        if other_leaves:
+            split_denominator = 2.0
+        elif degree_out(candidate_graph, seg_center) == 1:
+            split_denominator = 1.0  # seg_center stays matched as a leaf elsewhere
         else:
-            remove_incoming_edges(candidate_graph, seg)
+            split_denominator = 1.5  # seg_center loses its last leaf -> unmatched
+
+        if split_numerator * merge_denominator > merge_numerator * split_denominator:
+            remove_outgoing_edge(candidate_graph, seg)  # seg stays a center
+        else:
+            remove_incoming_edges(candidate_graph, seg)  # seg stays a leaf
 
     # 4. Construct Result
-    return build_result(masks, candidate_graph, ground_truth_ids, prediction_ids)
+    return build_result(overlaps, candidate_graph, ground_truth_ids, prediction_ids)
 
 
 __all__ = [
     "CleanComponent",
     "Component",
     "ComponentKind",
-    "Edge",
+    "GroundTruthMap",
     "MergeComponent",
+    "Overlaps",
     "PCQResult",
+    "PredictionMap",
     "SegmentId",
+    "SegmentLabels",
     "SegmentMask",
-    "SegmentMasks",
     "SplitComponent",
     "evaluate_pcq",
 ]
