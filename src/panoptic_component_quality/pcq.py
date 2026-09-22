@@ -1,12 +1,15 @@
+import operator
 from collections import Counter
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property, reduce
-import operator
-from typing import Iterable, Literal, Mapping, NewType, cast
+from typing import Literal, NewType, cast
+
 import numpy as np
 import numpy.typing as npt
 
 ### Utility Functions
+
 
 def IoU(a: SegmentMask, b: SegmentMask) -> float:
     """Intersection over Union. If union is empty, return 0."""
@@ -15,16 +18,16 @@ def IoU(a: SegmentMask, b: SegmentMask) -> float:
 
     if union_count == 0:
         return 0.0
-        
+
     return np.count_nonzero(a & b) / union_count
 
 
 def intersection_over_first(a: SegmentMask, b: SegmentMask) -> float:
     """Intersection over first segment. If first segment is empty, return 0."""
-        
+
     if np.count_nonzero(a) == 0:
         return 0
-    
+
     return np.count_nonzero(a & b) / np.count_nonzero(a)
 
 
@@ -45,11 +48,13 @@ def union_iou(component: Component, masks: SegmentMasks) -> float:
 
     return IoU(masks[component.center], masks.union(component.leaves))
 
+
 ### Types
 
 SegmentId = NewType("SegmentId", int)
 
-SegmentMask = npt.NDArray[np.bool_] # binary mask
+SegmentMask = npt.NDArray[np.bool_]  # binary mask
+
 
 @dataclass(frozen=True)
 class Edge:
@@ -126,7 +131,7 @@ class CandidateGraph:
     """
 
     incoming: dict[SegmentId, set[Edge]] = field(default_factory=dict)  # by center
-    outgoing: dict[SegmentId, Edge] = field(default_factory=dict)       # by leaf
+    outgoing: dict[SegmentId, Edge] = field(default_factory=dict)  # by leaf
 
 
 @dataclass(frozen=True)
@@ -291,22 +296,23 @@ def evaluate_pcq(
     # We store bidirectional edges already here to disambiguate in step 2
     bidirectional_edges: set[tuple[SegmentId, SegmentId]] = set()
 
-    # non-overlap property -> there cannot be edges between segments within the same set 
+    # non-overlap property -> there cannot be edges between segments within the same set
     for g in ground_truth_ids:
-        for p in prediction_ids: # O(n^2)
+        for p in prediction_ids:  # O(n^2)
             IoG = intersection_over_first(masks[g], masks[p])
-            if (IoG > 0.5):
+            if IoG > 0.5:
                 add_edge(candidate_graph, Edge(g, p, IoG))
 
             IoP = intersection_over_first(masks[p], masks[g])
-            if (IoP > 0.5):
+            if IoP > 0.5:
                 add_edge(candidate_graph, Edge(p, g, IoP))
 
-            if (IoP > 0.5 and IoG > 0.5):
+            if IoP > 0.5 and IoG > 0.5:
                 bidirectional_edges.add((g, p))
 
     # 2. Disambiguate bidirectional edges by definig center
-    # Each segment can be either a center or a leaf - never both (Double counting segments forbidden)
+    # Each segment can be either a center or a leaf - never both
+    # (Double counting segments forbidden)
     for ground_truth_segment, prediction_segment in bidirectional_edges:
         ground_truth_degree = degree_in(candidate_graph, ground_truth_segment)
         prediction_degree = degree_in(candidate_graph, prediction_segment)
@@ -319,7 +325,7 @@ def evaluate_pcq(
             center = prediction_segment
         else:
             # Either a clean 1:1 match or both center several leaves.
-            # Break by area: the larger segment becomes the center. 
+            # Break by area: the larger segment becomes the center.
             # This can be globally suboptimal.
             center = larger_segment(masks, ground_truth_segment, prediction_segment)
 
@@ -329,15 +335,21 @@ def evaluate_pcq(
 
     # 3. Remove paths
     # All segments which belong to a path are conflicting with the PCQ invariant
-    conflicted_segments = [segment for segment in ground_truth_ids.union(prediction_ids) if degree_in(candidate_graph, segment) >=1 and degree_out(candidate_graph, segment) == 1]
-    for seg in sorted(conflicted_segments, key=lambda x: np.count_nonzero(x)): # reverse?
+    conflicted_segments = [
+        segment
+        for segment in ground_truth_ids.union(prediction_ids)
+        if degree_in(candidate_graph, segment) >= 1 and degree_out(candidate_graph, segment) == 1
+    ]
+    for seg in sorted(conflicted_segments, key=lambda x: np.count_nonzero(x)):  # reverse?
         if degree_in(candidate_graph, seg) == 0 or degree_out(candidate_graph, seg) == 0:
-            continue # solved by an earlier step
-        seg_center = cast(SegmentId, center_of(candidate_graph, seg)) # can this throw?
+            continue  # solved by an earlier step
+        seg_center = cast(SegmentId, center_of(candidate_graph, seg))  # can this throw?
         seg_leaf_candidates = leaves_of(candidate_graph, seg)
         seg_center_leaf_candidates = leaves_of(candidate_graph, seg_center)
         leaf_IoU = IoU(masks[seg_center], masks.union(seg_center_leaf_candidates) | masks[seg])
-        center_IoU =  IoU(masks[seg_center], masks.union(seg_center_leaf_candidates)) + IoU(masks[seg], masks.union(seg_leaf_candidates))
+        center_IoU = IoU(masks[seg_center], masks.union(seg_center_leaf_candidates)) + IoU(
+            masks[seg], masks.union(seg_leaf_candidates)
+        )
 
         if center_IoU > leaf_IoU:
             remove_outgoing_edge(candidate_graph, seg)
@@ -347,16 +359,17 @@ def evaluate_pcq(
     # 4. Construct Result
     return build_result(candidate_graph, ground_truth_ids, prediction_ids)
 
+
 __all__ = [
+    "CleanComponent",
+    "Component",
+    "ComponentKind",
+    "Edge",
+    "MergeComponent",
+    "PCQResult",
     "SegmentId",
     "SegmentMask",
-    "Edge",
-    "ComponentKind",
-    "CleanComponent",
-    "SplitComponent",
-    "MergeComponent",
-    "Component",
     "SegmentMasks",
-    "PCQResult",
+    "SplitComponent",
     "evaluate_pcq",
 ]
