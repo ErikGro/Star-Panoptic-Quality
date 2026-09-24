@@ -11,8 +11,8 @@ uv sync # create the environment from uv.lock
 Run checks:
 
 ```bash
-uv run ruff check .        # lint
 uv run ruff format .       # format
+uv run ruff check .        # lint
 uv run pyrefly check       # type check
 uv run pytest              # tests
 ```

@@ -22,7 +22,14 @@ def evaluate(ground_truth: list[int], prediction: list[int]):
 def test_clean_one_to_one_is_perfect() -> None:
     result = evaluate([0, 1, 1, 0], [0, 1, 1, 0])
 
-    assert result.component_counts == {"clean": 1}
+    assert result.component_counts == {"clean": 1, "merge": 0, "split": 0}
+    assert result.pcq == 1.0
+
+
+def test_clean_one_to_one_different_numbers() -> None:
+    result = evaluate([1, 1, 2, 2], [7, 7, 9, 9])
+
+    assert result.component_counts == {"clean": 2, "merge": 0, "split": 0}
     assert result.pcq == 1.0
 
 
@@ -30,6 +37,7 @@ def test_split_is_one_component_over_the_union_of_its_leaves() -> None:
     # one ground truth segment covered by two predictions
     result = evaluate([1, 1, 1, 1, 1, 1], [1, 1, 0, 2, 2, 2])
 
+    assert result.component_counts == {"clean": 0, "merge": 0, "split": 1}
     (component,) = result.components
     assert isinstance(component, SplitComponent)
     assert component.leaves == frozenset({3, 4})  # prediction ids offset past ground truth
@@ -50,7 +58,7 @@ def test_non_contiguous_labels_do_not_create_phantom_segments() -> None:
     # label 2 is absent from both maps; it must not be counted as an unmatched segment
     result = evaluate([1, 1, 0, 3, 3, 3], [1, 1, 0, 3, 3, 3])
 
-    assert result.component_counts == {"clean": 2}
+    assert result.component_counts == {"clean": 2, "merge": 0, "split": 0}
     assert not result.unmatched_ground_truth_segments
     assert not result.unmatched_prediction_segments
     assert result.pcq == 1.0
