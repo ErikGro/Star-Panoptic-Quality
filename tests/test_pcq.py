@@ -40,7 +40,8 @@ def test_split_is_one_component_over_the_union_of_its_leaves() -> None:
     assert result.component_counts == {"clean": 0, "merge": 0, "split": 1}
     (component,) = result.components
     assert isinstance(component, SplitComponent)
-    assert component.leaves == frozenset({3, 4})  # prediction ids offset past ground truth
+    assert component.ground_truth_segments == frozenset({1})
+    assert component.prediction_segments == frozenset({1, 2})
     assert result.sq == pytest.approx(5 / 6)
     assert result.rq == 1.0
 
@@ -50,7 +51,7 @@ def test_merge_is_one_component_covering_several_ground_truth_leaves() -> None:
 
     (component,) = result.components
     assert isinstance(component, MergeComponent)
-    assert component.leaves == frozenset({1, 2})
+    assert component.ground_truth_segments == frozenset({1, 2})
     assert result.sq == pytest.approx(5 / 6)
 
 
@@ -97,7 +98,7 @@ def test_three_node_chain_resolves_the_path() -> None:
     # step 3 must break. Splitting wins here: prediction 1 keeps ground truth 1.
     result = evaluate([1, 2, 2, 2, 2, 2, 2, 2, 2, 2], [1, 1, 1, 0, 0, 0, 0, 0, 0, 0])
 
-    assert result.components == frozenset({CleanComponent(center=SegmentId(4), leaf=SegmentId(1))})
+    assert result.components == frozenset({CleanComponent(SegmentId(1), SegmentId(1))})
     assert result.unmatched_ground_truth_segments == frozenset({2})
     assert not result.unmatched_prediction_segments
     assert result.sq == pytest.approx(1 / 3)

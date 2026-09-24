@@ -15,16 +15,16 @@ def component_iou(component: Component, overlap_table: OverlapTable) -> float:
     """Union-IoU: the IoU of the union of the component's ground-truth segments and the
     union of its prediction segments."""
 
-    return overlap_table.union_iou(
-        component.ground_truth_segments, component.prediction_segments
-    )
+    return overlap_table.union_iou(component.ground_truth_segments, component.prediction_segments)
 
 
 ### Types
 
 SegmentId = NewType("SegmentId", int)  # a label as it appears in its own label map
 
-NodeId = NewType("NodeId", int)  # internal graph id: ground-truth label, or prediction label + offset
+NodeId = NewType(
+    "NodeId", int
+)  # internal graph id: ground-truth label, or prediction label + offset
 
 SegmentMask = npt.NDArray[np.bool_]  # binary mask
 
@@ -170,6 +170,20 @@ class OverlapTable:
         area: npt.NDArray[np.int64] = self.counts.sum(axis=0)
         return area
 
+    @cached_property
+    def ground_truth_nodes(self) -> frozenset[NodeId]:
+        """Every non-empty ground-truth segment, as graph nodes."""
+
+        labels = np.flatnonzero(self.ground_truth_area[1:] > 0) + 1
+        return frozenset(self.ground_truth_node(int(label)) for label in labels)
+
+    @cached_property
+    def prediction_nodes(self) -> frozenset[NodeId]:
+        """Every non-empty prediction segment, as graph nodes."""
+
+        labels = np.flatnonzero(self.prediction_area[1:] > 0) + 1
+        return frozenset(self.prediction_node(int(label)) for label in labels)
+
     ### Node encoding: the only place that knows how labels map to graph nodes
 
     def ground_truth_node(self, label: int) -> NodeId:
@@ -217,10 +231,11 @@ class OverlapTable:
     def node_union_iou(self, center: NodeId, leaves: Iterable[NodeId]) -> float:
         """union_iou for a center and its leaves given as graph nodes."""
 
-        if any(self.is_prediction(leaf) == self.is_prediction(center) for leaf in leaves):
-            raise ValueError("leaves must all be on the opposite side from the center")
-            
         nodes = [center, *leaves]
+
+        if any(self.is_prediction(node) == self.is_prediction(center) for node in nodes[1:]):
+            raise ValueError("leaves must all be on the opposite side from the center")
+
         return self.union_iou(
             (self.label_of(node) for node in nodes if not self.is_prediction(node)),
             (self.label_of(node) for node in nodes if self.is_prediction(node)),
@@ -386,6 +401,137 @@ def larger_segment(overlap_table: OverlapTable, first: NodeId, second: NodeId) -
     return first if overlap_table.area(first) >= overlap_table.area(second) else second
 
 
+type EdgeSet = set[tuple[NodeId, NodeId]]
+
+
+def construct_candidate_graph(overlap_table: OverlapTable) -> CandidateGraph:
+    """Construct directed center candidates graph. over_ground_truth[g, p] = |g ∩ p| /
+    |g| and over_prediction[g, p] = |g ∩ p| / |p|; an edge exists where a ratio > 0.5.
+    The `where=` guard replaces a per-pair zero-area check (a zero-area segment can
+    never exceed the threshold, so it produces no edges).
+    """
+
+    candidate_graph = CandidateGraph()
+
+    inner = overlap_table.counts[1:, 1:]
+    over_ground_truth = np.divide(
+        inner,
+        overlap_table.ground_truth_area[1:, None],
+        out=np.zeros(inner.shape),
+        where=overlap_table.ground_truth_area[1:, None] > 0,
+    )
+    over_prediction = np.divide(
+        inner,
+        overlap_table.prediction_area[None, 1:],
+        out=np.zeros(inner.shape),
+        where=overlap_table.prediction_area[None, 1:] > 0,
+    )
+
+    # `inner` drops row and column 0, so inner index + 1 is the label.
+    def node_pair(row: np.intp, column: np.intp) -> tuple[NodeId, NodeId]:
+        return (
+            overlap_table.ground_truth_node(int(row) + 1),
+            overlap_table.prediction_node(int(column) + 1),
+        )
+
+    for row, column in np.argwhere(over_ground_truth > 0.5):
+        ground_truth_node, prediction_node = node_pair(row, column)
+        add_edge(candidate_graph, ground_truth_node, prediction_node)
+
+    for row, column in np.argwhere(over_prediction > 0.5):
+        ground_truth_node, prediction_node = node_pair(row, column)
+        add_edge(candidate_graph, prediction_node, ground_truth_node)
+
+    return candidate_graph
+
+
+def bidirectional_pairs(overlap_table: OverlapTable, graph: CandidateGraph) -> EdgeSet:
+    """Pairs that point at each other, ground truth first."""
+
+    return {
+        (leaf, center)
+        for leaf, center in graph.outgoing.items()
+        if not overlap_table.is_prediction(leaf) and graph.outgoing.get(center) == leaf
+    }
+
+
+def disambiguate_bidirectional_edges(overlap_table: OverlapTable, graph: CandidateGraph) -> None:
+    """2. Disambiguate bidirectional edges by definig center
+    Each segment can be either a center or a leaf - never both
+    (Double counting segments forbidden)
+    """
+    bidirectional_edges = bidirectional_pairs(overlap_table, graph)
+    for ground_truth_segment, prediction_segment in bidirectional_edges:
+        ground_truth_degree = degree_in(graph, ground_truth_segment)
+        prediction_degree = degree_in(graph, prediction_segment)
+
+        if ground_truth_degree > 1 and prediction_degree == 1:
+            # The ground truth already centers several leaves, the prediction
+            # only this one -> the ground truth wins the center role.
+            center = ground_truth_segment
+        elif prediction_degree > 1 and ground_truth_degree == 1:
+            center = prediction_segment
+        else:
+            # Either a clean 1:1 match or both center several leaves. Break by area;
+            # exact ties resolve to the ground truth (larger_segment favours `first`).
+            center = larger_segment(overlap_table, ground_truth_segment, prediction_segment)
+
+        # `center` keeps its incoming edges; dropping its outgoing edge is what
+        # stops it from also being a leaf.
+        remove_outgoing_edge(graph, center)
+
+
+def remove_paths(overlap_table: OverlapTable, graph: CandidateGraph) -> None:
+    """All segments which belong to a path are conflicting with the PCQ invariant.
+    Here all paths are removed by greedy local approximation until the invariant
+    is not violated anymore.
+    """
+
+    conflicted_segments = graph.incoming.keys() & graph.outgoing.keys()
+    # Resolve the segments with the most leaves at stake first; order matters because
+    # resolving one changes the leaves a later one sees (chains of three or more).
+    ordered_conflicted_segments = sorted(
+        conflicted_segments, key=lambda s: degree_in(graph, s), reverse=True
+    )
+    for conflicted_segment in ordered_conflicted_segments:
+        if degree_in(graph, conflicted_segment) == 0 or degree_out(graph, conflicted_segment) == 0:
+            continue  # solved by an earlier step
+        segment_center = center_of(graph, conflicted_segment)
+        if segment_center is None:
+            continue
+        segment_leaf_candidates = leaves_of(graph, conflicted_segment)
+        other_leaves = leaves_of(graph, segment_center) - {conflicted_segment}
+
+        # Both branches change PCQ = Σ IoU / (N + ½FP + ½FN); pick the larger local
+        # ratio (cross-multiplied to avoid dividing). Greedy: comparing local ratios
+        # equals maximising PCQ only when this component is the whole image, i.e. the
+        # rest of the graph contributes nothing to the global ratio.
+        orphaned = sum(1 for leaf in segment_leaf_candidates if degree_in(graph, leaf) == 0)
+
+        # merge: fold seg into segment_center (one component); seg's own pure leaves become
+        # unmatched.
+        merge_numerator = overlap_table.node_union_iou(
+            segment_center, other_leaves | {conflicted_segment}
+        )
+        merge_denominator = 1 + 0.5 * orphaned
+
+        # split: seg keeps its leaves as its own component; segment_center keeps the rest.
+        split_numerator = overlap_table.node_union_iou(
+            segment_center, other_leaves
+        ) + overlap_table.node_union_iou(conflicted_segment, segment_leaf_candidates)
+        if other_leaves:
+            split_denominator = 2.0
+        elif degree_out(graph, segment_center) == 1:
+            split_denominator = 1.0  # segment_center stays matched as a leaf elsewhere
+        else:
+            split_denominator = 1.5  # segment_center loses its last leaf -> unmatched
+
+        if split_numerator * merge_denominator > merge_numerator * split_denominator:
+            remove_outgoing_edge(graph, conflicted_segment)  # seg stays a center
+        else:
+            remove_incoming_edges(graph, conflicted_segment)  # seg stays a leaf
+
+
 def make_component(
     overlap_table: OverlapTable,
     center: NodeId,
@@ -418,8 +564,6 @@ def make_component(
 def build_result(
     overlap_table: OverlapTable,
     graph: CandidateGraph,
-    ground_truth_nodes: frozenset[NodeId],
-    prediction_nodes: frozenset[NodeId],
 ) -> PCQResult:
     """Read components and unmatched segments off a path-free graph."""
 
@@ -430,8 +574,7 @@ def build_result(
         raise ValueError(f"graph still contains path segments (center and leaf): {path_segments}")
 
     components = frozenset(
-        make_component(overlap_table, center, leaves_of(graph, center))
-        for center in graph.incoming
+        make_component(overlap_table, center, leaves_of(graph, center)) for center in graph.incoming
     )
 
     matched = graph.incoming.keys() | graph.outgoing.keys()
@@ -440,10 +583,10 @@ def build_result(
         overlap_table=overlap_table,
         components=components,
         unmatched_ground_truth_segments=frozenset(
-            overlap_table.label_of(node) for node in ground_truth_nodes - matched
+            overlap_table.label_of(node) for node in overlap_table.ground_truth_nodes - matched
         ),
         unmatched_prediction_segments=frozenset(
-            overlap_table.label_of(node) for node in prediction_nodes - matched
+            overlap_table.label_of(node) for node in overlap_table.prediction_nodes - matched
         ),
     )
 
@@ -455,143 +598,12 @@ def evaluate_pcq(ground_truth: GroundTruthMap, prediction: PredictionMap) -> PCQ
     if ground_truth.void is not None:
         raise NotImplementedError("void regions are not yet supported")
 
-    # Pixel-count contingency table; every overlap, area and union-IoU below is a
-    # sum over it. Prediction ids are offset past every ground-truth id so the
-    # two sets never share an integer in the graph.
     overlap_table = OverlapTable.from_labels(ground_truth.labels, prediction.labels)
-    num_ground_truth_rows, num_prediction_columns = overlap_table.counts.shape
+    candidate_graph = construct_candidate_graph(overlap_table)
+    disambiguate_bidirectional_edges(overlap_table, candidate_graph)
+    remove_paths(overlap_table, candidate_graph)
 
-    ground_truth_nodes = frozenset(
-        overlap_table.ground_truth_node(label)
-        for label in range(1, num_ground_truth_rows)
-        if overlap_table.ground_truth_area[label] > 0
-    )
-    prediction_nodes = frozenset(
-        overlap_table.prediction_node(label)
-        for label in range(1, num_prediction_columns)
-        if overlap_table.prediction_area[label] > 0
-    )
-
-    # 1. Construct directed center candidates graph. over_ground_truth[g, p] = |g ∩ p| /
-    # |g| and over_prediction[g, p] = |g ∩ p| / |p|; an edge exists where a ratio > 0.5.
-    # The `where=` guard replaces a per-pair zero-area check (a zero-area segment can
-    # never exceed the threshold, so it produces no edges).
-    candidate_graph = CandidateGraph()
-
-    inner = overlap_table.counts[1:, 1:]
-    over_ground_truth = np.divide(
-        inner,
-        overlap_table.ground_truth_area[1:, None],
-        out=np.zeros(inner.shape),
-        where=overlap_table.ground_truth_area[1:, None] > 0,
-    )
-    over_prediction = np.divide(
-        inner,
-        overlap_table.prediction_area[None, 1:],
-        out=np.zeros(inner.shape),
-        where=overlap_table.prediction_area[None, 1:] > 0,
-    )
-
-    # `inner` drops row and column 0, so inner index + 1 is the label.
-    def node_pair(row: np.intp, column: np.intp) -> tuple[NodeId, NodeId]:
-        return (
-            overlap_table.ground_truth_node(int(row) + 1),
-            overlap_table.prediction_node(int(column) + 1),
-        )
-
-    for row, column in np.argwhere(over_ground_truth > 0.5):
-        ground_truth_node, prediction_node = node_pair(row, column)
-        add_edge(candidate_graph, ground_truth_node, prediction_node)
-
-    for row, column in np.argwhere(over_prediction > 0.5):
-        ground_truth_node, prediction_node = node_pair(row, column)
-        add_edge(candidate_graph, prediction_node, ground_truth_node)
-
-    # bidirectional edges are disambiguated in step 2
-    bidirectional_edges: set[tuple[NodeId, NodeId]] = {
-        node_pair(row, column)
-        for row, column in np.argwhere((over_ground_truth > 0.5) & (over_prediction > 0.5))
-    }
-
-    # 2. Disambiguate bidirectional edges by definig center
-    # Each segment can be either a center or a leaf - never both
-    # (Double counting segments forbidden)
-    for ground_truth_segment, prediction_segment in bidirectional_edges:
-        ground_truth_degree = degree_in(candidate_graph, ground_truth_segment)
-        prediction_degree = degree_in(candidate_graph, prediction_segment)
-
-        if ground_truth_degree > 1 and prediction_degree == 1:
-            # The ground truth already centers several leaves, the prediction
-            # only this one -> the ground truth wins the center role.
-            center = ground_truth_segment
-        elif prediction_degree > 1 and ground_truth_degree == 1:
-            center = prediction_segment
-        else:
-            # Either a clean 1:1 match or both center several leaves. Break by area;
-            # exact ties resolve to the ground truth (larger_segment favours `first`).
-            center = larger_segment(overlap_table, ground_truth_segment, prediction_segment)
-
-        # `center` keeps its incoming edges; dropping its outgoing edge is what
-        # stops it from also being a leaf.
-        remove_outgoing_edge(candidate_graph, center)
-
-    # 3. Remove paths
-    # All segments which belong to a path are conflicting with the PCQ invariant
-    conflicted_segments = [
-        segment
-        for segment in ground_truth_nodes | prediction_nodes
-        if degree_in(candidate_graph, segment) >= 1 and degree_out(candidate_graph, segment) == 1
-    ]
-    # Resolve the segments with the most leaves at stake first; order matters because
-    # resolving one changes the leaves a later one sees (chains of three or more).
-    ordered_conflicted_segments = sorted(
-        conflicted_segments, key=lambda s: degree_in(candidate_graph, s), reverse=True
-    )
-    for conflicted_segment in ordered_conflicted_segments:
-        if (
-            degree_in(candidate_graph, conflicted_segment) == 0
-            or degree_out(candidate_graph, conflicted_segment) == 0
-        ):
-            continue  # solved by an earlier step
-        segment_center = center_of(candidate_graph, conflicted_segment)
-        if segment_center is None:
-            continue
-        segment_leaf_candidates = leaves_of(candidate_graph, conflicted_segment)
-        other_leaves = leaves_of(candidate_graph, segment_center) - {conflicted_segment}
-
-        # Both branches change PCQ = Σ IoU / (N + ½FP + ½FN); pick the larger local
-        # ratio (cross-multiplied to avoid dividing). Greedy: comparing local ratios
-        # equals maximising PCQ only when this component is the whole image, i.e. the
-        # rest of the graph contributes nothing to the global ratio.
-        orphaned = sum(
-            1 for leaf in segment_leaf_candidates if degree_in(candidate_graph, leaf) == 0
-        )
-
-        # merge: fold seg into segment_center (one component); seg's own pure leaves become
-        # unmatched.
-        merge_numerator = overlap_table.node_union_iou(
-            segment_center, other_leaves | {conflicted_segment}
-        )
-        merge_denominator = 1 + 0.5 * orphaned
-
-        # split: seg keeps its leaves as its own component; segment_center keeps the rest.
-        split_numerator = overlap_table.node_union_iou(
-            segment_center, other_leaves
-        ) + overlap_table.node_union_iou(conflicted_segment, segment_leaf_candidates)
-        if other_leaves:
-            split_denominator = 2.0
-        elif degree_out(candidate_graph, segment_center) == 1:
-            split_denominator = 1.0  # segment_center stays matched as a leaf elsewhere
-        else:
-            split_denominator = 1.5  # segment_center loses its last leaf -> unmatched
-
-        if split_numerator * merge_denominator > merge_numerator * split_denominator:
-            remove_outgoing_edge(candidate_graph, conflicted_segment)  # seg stays a center
-        else:
-            remove_incoming_edges(candidate_graph, conflicted_segment)  # seg stays a leaf
-
-    # 4. Construct Result
-    return build_result(overlap_table, candidate_graph, ground_truth_nodes, prediction_nodes)
+    return build_result(overlap_table, candidate_graph)
 
 
 __all__ = [

@@ -12,7 +12,7 @@ Run checks:
 
 ```bash
 uv run ruff format .       # format
-uv run ruff check .        # lint
+uv run ruff check --fix .  # lint
 uv run pyrefly check       # type check
 uv run pytest              # tests
 ```
