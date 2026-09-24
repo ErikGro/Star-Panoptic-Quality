@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -61,6 +59,9 @@ class CleanComponent:
     def prediction_segments(self) -> frozenset[SegmentId]:
         return frozenset({self.prediction})
 
+    def __str__(self):
+        return f"CleanComponent: ground_truth = {self.ground_truth} prediction = {self.prediction}"
+
 
 @dataclass(frozen=True)
 class SplitComponent:
@@ -78,6 +79,10 @@ class SplitComponent:
     def prediction_segments(self) -> frozenset[SegmentId]:
         return self.predictions
 
+    def __str__(self):
+        predictions = ", ".join(str(prediction) for prediction in sorted(self.predictions))
+        return f"SplitComponent: ground_truth = {self.ground_truth} predictions = [{predictions}]"
+
 
 @dataclass(frozen=True)
 class MergeComponent:
@@ -94,6 +99,10 @@ class MergeComponent:
     @property
     def prediction_segments(self) -> frozenset[SegmentId]:
         return frozenset({self.prediction})
+
+    def __str__(self):
+        ground_truths = ", ".join(str(ground_truth) for ground_truth in sorted(self.ground_truths))
+        return f"MergeComponent: ground_truths = [{ground_truths}] prediction = {self.prediction}"
 
 
 Component = CleanComponent | SplitComponent | MergeComponent
@@ -203,6 +212,19 @@ class OverlapTable:
         return self.union_iou(
             (self.label_of(node) for node in nodes if not self.is_prediction(node)),
             (self.label_of(node) for node in nodes if self.is_prediction(node)),
+        )
+
+    def __str__(self) -> str:
+        header = ["gt\\pred", *(str(label) for label in range(self.counts.shape[1]))]
+        rows = [
+            [str(ground_truth_label), *(str(count) for count in row)]
+            for ground_truth_label, row in enumerate(self.counts.tolist())
+        ]
+        table = [header, *rows]
+        widths = [max(len(cell) for cell in column) for column in zip(*table)]
+        return "\n".join(
+            "  ".join(cell.rjust(width) for cell, width in zip(row, widths))
+            for row in table
         )
 
 

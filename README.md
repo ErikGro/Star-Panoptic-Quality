@@ -20,6 +20,8 @@ uv run pytest              # tests
 ## TODOs
 - [x] Refactor to use instance id map for segments
 - [ ] Add threshold filtering
+- [ ] Add handling of void label
+- [ ] Add Notebook illustrating algorithm visually
 - [x] We need to be able to compute/query Semantic Quality scores from PCQ Result
 - [x] Add 1D integration tests
 - [ ] Add usage example to README
