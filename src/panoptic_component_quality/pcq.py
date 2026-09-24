@@ -8,27 +8,19 @@ from typing import Literal, NewType, get_args
 import numpy as np
 import numpy.typing as npt
 
-### Utility Functions
-
-
-def component_iou(component: Component, overlap_table: OverlapTable) -> float:
-    """Union-IoU: the IoU of the union of the component's ground-truth segments and the
-    union of its prediction segments."""
-
-    return overlap_table.union_iou(component.ground_truth_segments, component.prediction_segments)
-
-
 ### Types
 
-SegmentId = NewType("SegmentId", int)  # a label as it appears in its own label map
+# a label as it appears in its own label map
+SegmentId = NewType("SegmentId", int)
 
-NodeId = NewType(
-    "NodeId", int
-)  # internal graph id: ground-truth label, or prediction label + offset
+# internal graph id: ground-truth label, or prediction label + offset
+NodeId = NewType("NodeId", int)
 
 SegmentMask = npt.NDArray[np.bool_]  # binary mask
 
 SegmentLabels = npt.NDArray[np.int32]  # 0 = background, > 0 = segment id
+
+type EdgeSet = set[tuple[NodeId, NodeId]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,40 +97,6 @@ class MergeComponent:
 
 
 Component = CleanComponent | SplitComponent | MergeComponent
-
-
-def intersection_counts(
-    ground_truth: SegmentLabels, prediction: SegmentLabels
-) -> npt.NDArray[np.int64]:
-    """counts[g, p] = the area of the intersection of ground-truth segment g and
-    predicted segment p. Row and column 0 are background.
-
-    The contingency table is sized by the largest label id, so ids are expected to be
-    dense; sparse large ids allocate a correspondingly large dense table.
-
-    counts.sum(axis=1) gives each ground-truth segment's total area.
-    counts.sum(axis=0) gives each predicted segment's total area.
-    IoU for any pair is counts[g, p] / (area_gt[g] + area_pred[p] - counts[g, p])
-    """
-
-    if ground_truth.shape != prediction.shape:
-        raise ValueError(
-            f"ground truth shape {ground_truth.shape} != prediction shape {prediction.shape}"
-        )
-
-    if ground_truth.size == 0:
-        raise ValueError("label maps must be non-empty")
-
-    if ground_truth.min() < 0 or prediction.min() < 0:
-        raise ValueError("labels must be non-negative (0 = background, > 0 = segment id)")
-
-    num_ground_truth = int(ground_truth.max()) + 1
-    num_prediction = int(prediction.max()) + 1
-
-    flat = ground_truth.ravel().astype(np.int64) * num_prediction + prediction.ravel()
-    counts = np.bincount(flat, minlength=num_ground_truth * num_prediction)
-
-    return counts.reshape(num_ground_truth, num_prediction)
 
 
 @dataclass(frozen=True, eq=False)
@@ -424,9 +382,51 @@ class PCQResult:
         return len(self.unmatched_ground_truth_segments)
 
 
-### Pipeline: steps that span both the overlap table and the graph
+### Utility Functions
 
-type EdgeSet = set[tuple[NodeId, NodeId]]
+
+def component_iou(component: Component, overlap_table: OverlapTable) -> float:
+    """Union-IoU: the IoU of the union of the component's ground-truth segments and the
+    union of its prediction segments."""
+
+    return overlap_table.union_iou(component.ground_truth_segments, component.prediction_segments)
+
+
+def intersection_counts(
+    ground_truth: SegmentLabels, prediction: SegmentLabels
+) -> npt.NDArray[np.int64]:
+    """counts[g, p] = the area of the intersection of ground-truth segment g and
+    predicted segment p. Row and column 0 are background.
+
+    The contingency table is sized by the largest label id, so ids are expected to be
+    dense; sparse large ids allocate a correspondingly large dense table.
+
+    counts.sum(axis=1) gives each ground-truth segment's total area.
+    counts.sum(axis=0) gives each predicted segment's total area.
+    IoU for any pair is counts[g, p] / (area_gt[g] + area_pred[p] - counts[g, p])
+    """
+
+    if ground_truth.shape != prediction.shape:
+        raise ValueError(
+            f"ground truth shape {ground_truth.shape} != prediction shape {prediction.shape}"
+        )
+
+    if ground_truth.size == 0:
+        raise ValueError("label maps must be non-empty")
+
+    if ground_truth.min() < 0 or prediction.min() < 0:
+        raise ValueError("labels must be non-negative (0 = background, > 0 = segment id)")
+
+    num_ground_truth = int(ground_truth.max()) + 1
+    num_prediction = int(prediction.max()) + 1
+
+    flat = ground_truth.ravel().astype(np.int64) * num_prediction + prediction.ravel()
+    counts = np.bincount(flat, minlength=num_ground_truth * num_prediction)
+
+    return counts.reshape(num_ground_truth, num_prediction)
+
+
+### Pipeline: steps that span both the overlap table and the graph
 
 
 def construct_candidate_graph(overlap_table: OverlapTable) -> CandidateGraph:
