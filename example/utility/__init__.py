@@ -1,9 +1,3 @@
-from .parse_asset import (
-    load_sample,
-    Sample
-)
+from .parse_asset import Sample, load_sample
 
-__all__ = [
-    "load_sample",
-    "Sample"
-]
+__all__ = ["Sample", "load_sample"]

@@ -221,9 +221,9 @@ class OverlapTable:
             for ground_truth_label, row in enumerate(self.counts.tolist())
         ]
         table = [header, *rows]
-        widths = [max(len(cell) for cell in column) for column in zip(*table)]
+        widths = [max(len(cell) for cell in column) for column in zip(*table, strict=True)]
         return "\n".join(
-            "  ".join(cell.rjust(width) for cell, width in zip(row, widths))
+            "  ".join(cell.rjust(width) for cell, width in zip(row, widths, strict=True))
             for row in table
         )
 
@@ -338,8 +338,7 @@ class CandidateGraph:
 @dataclass(frozen=True)
 class PCQResult:
     overlap_table: OverlapTable = field(
-        compare=False,
-        repr=False
+        compare=False, repr=False
     )  # lookup table; excluded from result equality
     components: frozenset[Component]
     unmatched_prediction_segments: frozenset[SegmentId]
@@ -403,28 +402,37 @@ class PCQResult:
     @property
     def num_unmatched_ground_truth_segments(self) -> int:
         return len(self.unmatched_ground_truth_segments)
-    
+
     def __str__(self) -> str:
         counts = ", ".join(
             f"{component_type} = {count}" for component_type, count in self.component_counts.items()
         )
-        return "\n".join([
-            f"PCQ = {self.pcq:.4f}  (SQ = {self.sq:.4f}, RQ = {self.rq:.4f})",
-            f"components: {self.num_components} ({counts})",
-            f"unmatched ground truth segments: {self.num_unmatched_ground_truth_segments}",
-            f"unmatched prediction segments: {self.num_unmatched_prediction_segments}",
-        ])
+        return "\n".join(
+            [
+                f"PCQ = {self.pcq:.4f}  (SQ = {self.sq:.4f}, RQ = {self.rq:.4f})",
+                f"components: {self.num_components} ({counts})",
+                f"unmatched ground truth segments: {self.num_unmatched_ground_truth_segments}",
+                f"unmatched prediction segments: {self.num_unmatched_prediction_segments}",
+            ]
+        )
 
 
 def format_report(result: PCQResult) -> str:
-    components = sorted(result.components, key=lambda component: min(component.ground_truth_segments))
-    return "\n\n".join([
-        f"# Metrics: PCQ = SQ × RQ\n{result}",
-        "# Components: ground-truth ↔ prediction groups, sorted by smallest ground-truth label\n"
-        + "\n".join(f"{index}. {component}" for index, component in enumerate(components)),
-        f"# Overlap table: pixel counts, ground-truth rows × prediction columns, 0 = background\n"
-        f"{result.overlap_table}",
-    ])
+    components = sorted(
+        result.components, key=lambda component: min(component.ground_truth_segments)
+    )
+    return "\n\n".join(
+        [
+            f"# Metrics: PCQ = SQ x RQ\n{result}",
+            "# Components: ground-truth ↔ prediction groups, "
+            "sorted by smallest ground-truth label\n"
+            + "\n".join(f"{index}. {component}" for index, component in enumerate(components)),
+            "# Overlap table: pixel counts, ground-truth rows x "
+            "prediction columns, 0 = background\n"
+            f"{result.overlap_table}",
+        ]
+    )
+
 
 ### Utility Functions
 
@@ -696,5 +704,5 @@ __all__ = [
     "SegmentMask",
     "SplitComponent",
     "evaluate_pcq",
-    "format_report"
+    "format_report",
 ]

@@ -63,7 +63,4 @@ def load_sample(path: str | Path) -> Sample:
     )
 
 
-__all__ = [
-    "load_sample",
-    "Sample"
-]
+__all__ = ["Sample", "load_sample"]
