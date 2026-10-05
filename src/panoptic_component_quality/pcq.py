@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -61,6 +59,9 @@ class CleanComponent:
     def prediction_segments(self) -> frozenset[SegmentId]:
         return frozenset({self.prediction})
 
+    def __str__(self):
+        return f"CleanComponent: ground_truth = {self.ground_truth} prediction = {self.prediction}"
+
 
 @dataclass(frozen=True)
 class SplitComponent:
@@ -78,6 +79,10 @@ class SplitComponent:
     def prediction_segments(self) -> frozenset[SegmentId]:
         return self.predictions
 
+    def __str__(self):
+        predictions = ", ".join(str(prediction) for prediction in sorted(self.predictions))
+        return f"SplitComponent: ground_truth = {self.ground_truth} predictions = [{predictions}]"
+
 
 @dataclass(frozen=True)
 class MergeComponent:
@@ -94,6 +99,10 @@ class MergeComponent:
     @property
     def prediction_segments(self) -> frozenset[SegmentId]:
         return frozenset({self.prediction})
+
+    def __str__(self):
+        ground_truths = ", ".join(str(ground_truth) for ground_truth in sorted(self.ground_truths))
+        return f"MergeComponent: ground_truths = [{ground_truths}] prediction = {self.prediction}"
 
 
 Component = CleanComponent | SplitComponent | MergeComponent
@@ -203,6 +212,19 @@ class OverlapTable:
         return self.union_iou(
             (self.label_of(node) for node in nodes if not self.is_prediction(node)),
             (self.label_of(node) for node in nodes if self.is_prediction(node)),
+        )
+
+    def __str__(self) -> str:
+        header = ["gt\\pred", *(str(label) for label in range(self.counts.shape[1]))]
+        rows = [
+            [str(ground_truth_label), *(str(count) for count in row)]
+            for ground_truth_label, row in enumerate(self.counts.tolist())
+        ]
+        table = [header, *rows]
+        widths = [max(len(cell) for cell in column) for column in zip(*table, strict=True)]
+        return "\n".join(
+            "  ".join(cell.rjust(width) for cell, width in zip(row, widths, strict=True))
+            for row in table
         )
 
 
@@ -316,7 +338,7 @@ class CandidateGraph:
 @dataclass(frozen=True)
 class PCQResult:
     overlap_table: OverlapTable = field(
-        compare=False
+        compare=False, repr=False
     )  # lookup table; excluded from result equality
     components: frozenset[Component]
     unmatched_prediction_segments: frozenset[SegmentId]
@@ -380,6 +402,36 @@ class PCQResult:
     @property
     def num_unmatched_ground_truth_segments(self) -> int:
         return len(self.unmatched_ground_truth_segments)
+
+    def __str__(self) -> str:
+        counts = ", ".join(
+            f"{component_type} = {count}" for component_type, count in self.component_counts.items()
+        )
+        return "\n".join(
+            [
+                f"PCQ = {self.pcq:.4f}  (SQ = {self.sq:.4f}, RQ = {self.rq:.4f})",
+                f"components: {self.num_components} ({counts})",
+                f"unmatched ground truth segments: {self.num_unmatched_ground_truth_segments}",
+                f"unmatched prediction segments: {self.num_unmatched_prediction_segments}",
+            ]
+        )
+
+
+def format_report(result: PCQResult) -> str:
+    components = sorted(
+        result.components, key=lambda component: min(component.ground_truth_segments)
+    )
+    return "\n\n".join(
+        [
+            f"# Metrics: PCQ = SQ x RQ\n{result}",
+            "# Components: ground-truth ↔ prediction groups, "
+            "sorted by smallest ground-truth label\n"
+            + "\n".join(f"{index}. {component}" for index, component in enumerate(components)),
+            "# Overlap table: pixel counts, ground-truth rows x "
+            "prediction columns, 0 = background\n"
+            f"{result.overlap_table}",
+        ]
+    )
 
 
 ### Utility Functions
@@ -652,4 +704,5 @@ __all__ = [
     "SegmentMask",
     "SplitComponent",
     "evaluate_pcq",
+    "format_report",
 ]

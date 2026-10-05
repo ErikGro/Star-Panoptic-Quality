@@ -12,6 +12,7 @@ from .pcq import (
     SegmentMask,
     SplitComponent,
     evaluate_pcq,
+    format_report,
 )
 
 __all__ = [
@@ -28,4 +29,5 @@ __all__ = [
     "SegmentMask",
     "SplitComponent",
     "evaluate_pcq",
+    "format_report",
 ]
