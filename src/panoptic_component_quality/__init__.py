@@ -11,6 +11,7 @@ from .pcq import (
     SegmentLabels,
     SegmentMask,
     SplitComponent,
+    format_report,
     evaluate_pcq,
 )
 
@@ -22,6 +23,7 @@ __all__ = [
     "MergeComponent",
     "OverlapTable",
     "PCQResult",
+    "format_report",
     "PredictionMap",
     "SegmentId",
     "SegmentLabels",
