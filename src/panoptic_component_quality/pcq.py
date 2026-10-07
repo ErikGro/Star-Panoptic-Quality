@@ -1,6 +1,8 @@
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
+import functools
+import operator
 from typing import Literal, NewType, get_args
 
 import numpy as np
@@ -106,6 +108,40 @@ class MergeComponent:
 
 
 Component = CleanComponent | SplitComponent | MergeComponent
+
+
+def intersection_counts(
+    ground_truth: SegmentLabels, prediction: SegmentLabels
+) -> npt.NDArray[np.int64]:
+    """counts[g, p] = the area of the intersection of ground-truth segment g and
+    predicted segment p. Row and column 0 are background.
+
+    The contingency table is sized by the largest label id, so ids are expected to be
+    dense; sparse large ids allocate a correspondingly large dense table.
+
+    counts.sum(axis=1) gives each ground-truth segment's total area.
+    counts.sum(axis=0) gives each predicted segment's total area.
+    IoU for any pair is counts[g, p] / (area_gt[g] + area_pred[p] - counts[g, p])
+    """
+
+    if ground_truth.shape != prediction.shape:
+        raise ValueError(
+            f"ground truth shape {ground_truth.shape} != prediction shape {prediction.shape}"
+        )
+
+    if ground_truth.size == 0:
+        raise ValueError("label maps must be non-empty")
+
+    if ground_truth.min() < 0 or prediction.min() < 0:
+        raise ValueError("labels must be non-negative (0 = background, > 0 = segment id)")
+
+    num_ground_truth = int(ground_truth.max()) + 1
+    num_prediction = int(prediction.max()) + 1
+
+    flat = ground_truth.ravel().astype(np.int64) * num_prediction + prediction.ravel()
+    counts = np.bincount(flat, minlength=num_ground_truth * num_prediction)
+
+    return counts.reshape(num_ground_truth, num_prediction)
 
 
 @dataclass(frozen=True, eq=False)
@@ -343,7 +379,8 @@ class PCQResult:
     components: frozenset[Component]
     unmatched_prediction_segments: frozenset[SegmentId]
     unmatched_ground_truth_segments: frozenset[SegmentId]
-
+    lambda_merge: float
+    lambda_split: float
     ### Metric
 
     @cached_property
@@ -352,7 +389,7 @@ class PCQResult:
 
     @cached_property
     def sq(self) -> float:
-        """Average IoU of components; 1 for empty-vs-empty, 0 when only FP/FN exist."""
+        """Average union_iou of components; 1 for empty-vs-empty, 0 when only FP/FN exist."""
 
         if not self.components:
             has_segments = bool(
@@ -361,26 +398,53 @@ class PCQResult:
             return 0.0 if has_segments else 1.0
 
         return (
-            sum(component_iou(c, self.overlap_table) for c in self.components) / self.num_components
+            sum(
+                self.overlap_table.union_iou(c.ground_truth_segments, c.prediction_segments)
+                for c in self.components
+            )
+            / self.num_components
         )
 
     @cached_property
     def rq(self) -> float:
-        """#components over #components + 0.5 #FP + 0.5 #FN; 1 for empty-vs-empty.
+        """#components over #components + 0.5 x #FP + 0.5 x #FN; 1 for empty-vs-empty.
 
-        Component-anchored: each clean/split/merge group counts as one component, so
-        `num_components + unmatched` does not partition the ground-truth segments. This
-        is deliberately distinct from vertex-anchored panoptic quality.
+        Component-anchored: each clean/split/merge group counts as one component,
+        regardless of how many segments it contains. Extra segments of splits and
+        merges are charged to FP/FN via lambda_split/lambda_merge rather than to TP.
+
+        `TP + FN` partitions the ground-truth segments iff lambda_merge == 1, and
+        `TP + FP` partitions the prediction segments iff lambda_split == 1.
+        At lambda_split == lambda_merge == 1 the denominator reduces to
+        0.5 x (#predictions + #ground truths) and is independent of the assignment,
+        which is the setting directly comparable to panoptic quality.
         """
 
-        denominator = (
-            self.num_components
-            + 0.5 * self.num_unmatched_prediction_segments
-            + 0.5 * self.num_unmatched_ground_truth_segments
-        )
+        denominator = self.TP + 0.5 * self.FP + 0.5 * self.FN
+
         if denominator == 0:
             return 1.0
+
         return self.num_components / denominator
+
+    @cached_property
+    def TP(self) -> float:
+        """One per component, independent of its cardinality and of either lambda."""
+        return self.num_components
+
+    @cached_property
+    def FP(self) -> float:
+        """lambda_split = 1 -> extra split predictions counted as FP; TP + FP partitions P
+           lambda_split = 0 -> extra split predictions forgiven; they appear in no term
+        """
+        return self.num_unmatched_prediction_segments + self.extra_split_edges * self.lambda_split
+
+    @cached_property
+    def FN(self) -> float:
+        """lambda_merge = 1 -> extra merge references counted as FN; TP + FN partitions G
+           lambda_merge = 0 -> extra merge references forgiven; they appear in no term
+        """
+        return self.num_unmatched_ground_truth_segments + self.extra_merge_edges * self.lambda_merge
 
     ### Components
 
@@ -403,13 +467,40 @@ class PCQResult:
     def num_unmatched_ground_truth_segments(self) -> int:
         return len(self.unmatched_ground_truth_segments)
 
+    def components_by_type[ComponentT: Component](
+        self, component_type: type[ComponentT]
+    ) -> frozenset[ComponentT]:
+        return frozenset(c for c in self.components if isinstance(c, component_type))
+
+    @property
+    def num_split_edges(self) -> int:
+        return sum(len(split.predictions) for split in self.components_by_type(SplitComponent))
+
+    @property
+    def num_merge_edges(self) -> int:
+        return sum(len(merge.ground_truths) for merge in self.components_by_type(MergeComponent))
+
+    @property
+    def extra_split_edges(self) -> int:
+        return self.num_split_edges - self.component_counts["split"]
+
+    @property
+    def extra_merge_edges(self) -> int:
+        return self.num_merge_edges - self.component_counts["merge"]
+
+    # Utility
+
+    def with_lambdas(self, *, lambda_split: float, lambda_merge: float) -> PCQResult:
+        return replace(self, lambda_split=lambda_split, lambda_merge=lambda_merge)
+
     def __str__(self) -> str:
         counts = ", ".join(
             f"{component_type} = {count}" for component_type, count in self.component_counts.items()
         )
         return "\n".join(
             [
-                f"PCQ = {self.pcq:.4f}  (SQ = {self.sq:.4f}, RQ = {self.rq:.4f})",
+                f"PCQ = {self.pcq:.4f}  (SQ = {self.sq:.4f}, RQ = {self.rq:.4f}, "
+                f"λ_split = {self.lambda_split:g}, λ_merge = {self.lambda_merge:g})",
                 f"components: {self.num_components} ({counts})",
                 f"unmatched ground truth segments: {self.num_unmatched_ground_truth_segments}",
                 f"unmatched prediction segments: {self.num_unmatched_prediction_segments}",
@@ -432,50 +523,6 @@ def format_report(result: PCQResult) -> str:
             f"{result.overlap_table}",
         ]
     )
-
-
-### Utility Functions
-
-
-def component_iou(component: Component, overlap_table: OverlapTable) -> float:
-    """Union-IoU: the IoU of the union of the component's ground-truth segments and the
-    union of its prediction segments."""
-
-    return overlap_table.union_iou(component.ground_truth_segments, component.prediction_segments)
-
-
-def intersection_counts(
-    ground_truth: SegmentLabels, prediction: SegmentLabels
-) -> npt.NDArray[np.int64]:
-    """counts[g, p] = the area of the intersection of ground-truth segment g and
-    predicted segment p. Row and column 0 are background.
-
-    The contingency table is sized by the largest label id, so ids are expected to be
-    dense; sparse large ids allocate a correspondingly large dense table.
-
-    counts.sum(axis=1) gives each ground-truth segment's total area.
-    counts.sum(axis=0) gives each predicted segment's total area.
-    IoU for any pair is counts[g, p] / (area_gt[g] + area_pred[p] - counts[g, p])
-    """
-
-    if ground_truth.shape != prediction.shape:
-        raise ValueError(
-            f"ground truth shape {ground_truth.shape} != prediction shape {prediction.shape}"
-        )
-
-    if ground_truth.size == 0:
-        raise ValueError("label maps must be non-empty")
-
-    if ground_truth.min() < 0 or prediction.min() < 0:
-        raise ValueError("labels must be non-negative (0 = background, > 0 = segment id)")
-
-    num_ground_truth = int(ground_truth.max()) + 1
-    num_prediction = int(prediction.max()) + 1
-
-    flat = ground_truth.ravel().astype(np.int64) * num_prediction + prediction.ravel()
-    counts = np.bincount(flat, minlength=num_ground_truth * num_prediction)
-
-    return counts.reshape(num_ground_truth, num_prediction)
 
 
 ### Pipeline: steps that span both the overlap table and the graph
@@ -645,7 +692,12 @@ def make_component(
     return SplitComponent(ground_truth=center_label, predictions=leaf_labels)
 
 
-def build_result(overlap_table: OverlapTable, graph: CandidateGraph) -> PCQResult:
+def build_result(
+    overlap_table: OverlapTable,
+    graph: CandidateGraph,
+    lambda_merge: float,
+    lambda_split: float,
+) -> PCQResult:
     """4. Read components and unmatched segments off a path-free graph."""
 
     # Regression guard, not a runtime risk: every step only removes edges, so degrees
@@ -668,12 +720,25 @@ def build_result(overlap_table: OverlapTable, graph: CandidateGraph) -> PCQResul
         unmatched_prediction_segments=frozenset(
             overlap_table.label_of(node) for node in overlap_table.prediction_nodes - matched
         ),
+        lambda_merge=lambda_merge,
+        lambda_split=lambda_split
     )
 
 
-def evaluate_pcq(ground_truth: GroundTruthMap, prediction: PredictionMap) -> PCQResult:
+def evaluate_pcq(
+    ground_truth: GroundTruthMap,
+    prediction: PredictionMap,
+    lambda_merge: float = 1,
+    lambda_split: float = 1,
+) -> PCQResult:
     """Computes PCQ for a *single class* given two instance label maps, where distinct
     positive integers denote distinct segments.
+
+    At the default lambda_merge == lambda_split == 1 every segment is charged exactly
+    once: `TP + FN` partitions the ground truth, `TP + FP` partitions the predictions,
+    and the RQ denominator reduces to 0.5 x (#predictions + #ground truths). Lowering a
+    lambda towards 0 forgives the surplus segments of merges or splits respectively,
+    which is appropriate when the reference annotations carry the corresponding bias.
 
     Each phase copies the graph it is given, so every intermediate state stays valid.
     """
@@ -686,7 +751,7 @@ def evaluate_pcq(ground_truth: GroundTruthMap, prediction: PredictionMap) -> PCQ
     disambiguated_graph = disambiguate_bidirectional_edges(overlap_table, candidate_graph)
     path_free_graph = remove_paths(overlap_table, disambiguated_graph)
 
-    return build_result(overlap_table, path_free_graph)
+    return build_result(overlap_table, path_free_graph, lambda_merge, lambda_split)
 
 
 __all__ = [
