@@ -12,9 +12,12 @@ from panoptic_component_quality import (
 )
 
 
-def evaluate(ground_truth: list[int], prediction: list[int]):
+def evaluate(ground_truth: list[int], prediction: list[int], void: list[bool] | None = None):
     return evaluate_pcq(
-        GroundTruthMap(np.array(ground_truth, dtype=np.int32)),
+        GroundTruthMap(
+            np.array(ground_truth, dtype=np.int32),
+            void=None if void is None else np.array(void, dtype=np.bool_),
+        ),
         PredictionMap(np.array(prediction, dtype=np.int32)),
     )
 
@@ -43,7 +46,8 @@ def test_split_is_one_component_over_the_union_of_its_leaves() -> None:
     assert component.ground_truth_segments == frozenset({1})
     assert component.prediction_segments == frozenset({1, 2})
     assert result.sq == pytest.approx(5 / 6)
-    assert result.rq == 1.0
+    # the surplus split prediction is charged as a false positive at lambda_split = 1
+    assert result.rq == pytest.approx(1 / (1 + 0.5))
 
 
 def test_merge_is_one_component_covering_several_ground_truth_leaves() -> None:
@@ -126,9 +130,57 @@ def test_mismatched_shapes_are_rejected() -> None:
         )
 
 
-def test_void_is_not_yet_supported() -> None:
-    with pytest.raises(NotImplementedError):
+def test_void_is_discounted_from_the_iou() -> None:
+    # prediction 1 covers ground truth 1 exactly plus one extra pixel; that extra pixel
+    # is void, so it is removed from the union instead of lowering the IoU.
+    # union = area_gt(3) + area_pred(5) - intersection(3) - void(1) = 4, IoU = 3 / 4.
+    result = evaluate([0, 1, 1, 1, 0], [1, 1, 1, 1, 1], [True, False, False, False, False])
+
+    assert result.component_counts == {"clean": 1, "merge": 0, "split": 0}
+    assert result.sq == pytest.approx(3 / 4)
+    assert result.rq == 1.0
+    assert result.pcq == pytest.approx(3 / 4)
+
+
+def test_unmatched_prediction_mostly_in_void_is_suppressed() -> None:
+    # two of prediction 1's three pixels are void (2 / 3 > 0.5), so it is ignored:
+    # neither matched nor a false positive, leaving nothing to score.
+    result = evaluate([0, 0, 0, 0], [0, 1, 1, 1], [False, True, True, False])
+
+    assert not result.components
+    assert not result.unmatched_prediction_segments
+    assert result.sq == 1.0
+    assert result.rq == 1.0
+    assert result.pcq == 1.0
+
+
+def test_prediction_only_partly_in_void_still_counts_as_false_positive() -> None:
+    # only one of prediction 1's three pixels is void (1 / 3 <= 0.5), so it is not
+    # suppressed and remains a false positive.
+    result = evaluate([0, 0, 0, 0], [1, 1, 1, 0], [True, False, False, False])
+
+    assert not result.components
+    assert result.unmatched_prediction_segments == frozenset({1})
+    assert result.sq == 0.0
+    assert result.rq == 0.0
+    assert result.pcq == 0.0
+
+
+def test_void_outside_the_prediction_has_no_effect() -> None:
+    result = evaluate([0, 1, 1, 0], [0, 1, 1, 0], [True, False, False, True])
+
+    assert result.component_counts == {"clean": 1, "merge": 0, "split": 0}
+    assert result.pcq == 1.0
+
+
+def test_void_shape_mismatch_is_rejected() -> None:
+    with pytest.raises(ValueError):
         evaluate_pcq(
-            GroundTruthMap(np.zeros(2, dtype=np.int32), void=np.ones(2, dtype=np.bool_)),
+            GroundTruthMap(np.zeros(2, dtype=np.int32), void=np.ones(3, dtype=np.bool_)),
             PredictionMap(np.zeros(2, dtype=np.int32)),
         )
+
+
+def test_void_overlapping_labelled_ground_truth_is_rejected() -> None:
+    with pytest.raises(ValueError):
+        evaluate([1, 1], [1, 1], [True, False])

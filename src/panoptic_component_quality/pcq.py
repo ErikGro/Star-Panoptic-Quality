@@ -1,8 +1,6 @@
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from functools import cached_property
-import functools
-import operator
 from typing import Literal, NewType, get_args
 
 import numpy as np
@@ -144,6 +142,24 @@ def intersection_counts(
     return counts.reshape(num_ground_truth, num_prediction)
 
 
+def void_overlap_counts(
+    void: SegmentMask, prediction: SegmentLabels, num_prediction: int
+) -> npt.NDArray[np.int64]:
+    """overlap[p] = the area of predicted segment p that falls in the ground-truth void.
+    Index 0 is background.
+
+    Discounted from the IoU union so void pixels never penalise a prediction, and used
+    to drop an unmatched prediction that lies mostly in the void.
+    """
+
+    if void.shape != prediction.shape:
+        raise ValueError(f"void shape {void.shape} != prediction shape {prediction.shape}")
+    if void.dtype != np.bool_:
+        raise ValueError(f"void mask must be boolean, got dtype {void.dtype}")
+
+    return np.bincount(prediction[void], minlength=num_prediction).astype(np.int64)
+
+
 @dataclass(frozen=True, eq=False)
 class OverlapTable:
     """Pixel-count contingency table between a ground-truth and a prediction label map.
@@ -153,12 +169,27 @@ class OverlapTable:
     """
 
     counts: npt.NDArray[np.int64]  # (num_gt + 1, num_pred + 1)
+    void_overlap: npt.NDArray[np.int64]  # (num_pred + 1,), void ∩ prediction per pred label
 
     @classmethod
-    def from_labels(cls, ground_truth: SegmentLabels, prediction: SegmentLabels) -> OverlapTable:
+    def from_labels(
+        cls,
+        ground_truth: SegmentLabels,
+        prediction: SegmentLabels,
+        void: SegmentMask | None = None,
+    ) -> OverlapTable:
         counts = intersection_counts(ground_truth, prediction)
         counts.flags.writeable = False  # cached areas below must not go stale
-        return cls(counts)
+
+        if void is None:
+            void_overlap = np.zeros(counts.shape[1], dtype=np.int64)
+        else:
+            void_overlap = void_overlap_counts(void, prediction, counts.shape[1])
+            if np.any(void & (ground_truth > 0)):
+                raise ValueError("void mask overlaps labelled ground-truth segments")
+        void_overlap.flags.writeable = False
+
+        return cls(counts, void_overlap)
 
     @property
     def offset(self) -> int:
@@ -210,6 +241,15 @@ class OverlapTable:
             return int(self.prediction_area[label])
         return int(self.ground_truth_area[label])
 
+    def prediction_mostly_void(self, node: NodeId) -> bool:
+        """Whether over half of a prediction segment's area falls in the ground-truth void.
+        Such an unmatched prediction is ignored rather than charged as a false positive.
+        """
+
+        label = self.label_of(node)
+        area = int(self.prediction_area[label])
+        return area > 0 and int(self.void_overlap[label]) > 0.5 * area
+
     def larger_node(self, first: NodeId, second: NodeId) -> NodeId:
         """The larger of the two segments by area. Ties go to `first`."""
 
@@ -221,17 +261,21 @@ class OverlapTable:
         """IoU of the union of `ground_truths` and the union of `predictions`.
 
         Segments within one map do not overlap, so both union areas and their
-        intersection are plain sums over the contingency table.
+        intersection are plain sums over the contingency table. The part of the
+        predictions that falls in the ground-truth void is removed from the union,
+        so void pixels never penalise a prediction.
         """
 
         ground_truth_labels = list(ground_truths)
         prediction_labels = list(predictions)
 
         intersection = int(self.counts[np.ix_(ground_truth_labels, prediction_labels)].sum())
+        void = int(self.void_overlap[prediction_labels].sum())
         union = (
             int(self.ground_truth_area[ground_truth_labels].sum())
             + int(self.prediction_area[prediction_labels].sum())
             - intersection
+            - void
         )
         if union == 0:
             return 0.0
@@ -435,14 +479,14 @@ class PCQResult:
     @cached_property
     def FP(self) -> float:
         """lambda_split = 1 -> extra split predictions counted as FP; TP + FP partitions P
-           lambda_split = 0 -> extra split predictions forgiven; they appear in no term
+        lambda_split = 0 -> extra split predictions forgiven; they appear in no term
         """
         return self.num_unmatched_prediction_segments + self.extra_split_edges * self.lambda_split
 
     @cached_property
     def FN(self) -> float:
         """lambda_merge = 1 -> extra merge references counted as FN; TP + FN partitions G
-           lambda_merge = 0 -> extra merge references forgiven; they appear in no term
+        lambda_merge = 0 -> extra merge references forgiven; they appear in no term
         """
         return self.num_unmatched_ground_truth_segments + self.extra_merge_edges * self.lambda_merge
 
@@ -718,10 +762,12 @@ def build_result(
             overlap_table.label_of(node) for node in overlap_table.ground_truth_nodes - matched
         ),
         unmatched_prediction_segments=frozenset(
-            overlap_table.label_of(node) for node in overlap_table.prediction_nodes - matched
+            overlap_table.label_of(node)
+            for node in overlap_table.prediction_nodes - matched
+            if not overlap_table.prediction_mostly_void(node)
         ),
         lambda_merge=lambda_merge,
-        lambda_split=lambda_split
+        lambda_split=lambda_split,
     )
 
 
@@ -740,13 +786,16 @@ def evaluate_pcq(
     lambda towards 0 forgives the surplus segments of merges or splits respectively,
     which is appropriate when the reference annotations carry the corresponding bias.
 
+    A ground-truth void mask is discounted from every IoU, so predictions are never
+    penalised for covering unlabelled pixels, and an unmatched prediction lying mostly
+    in the void is ignored rather than counted as a false positive.
+
     Each phase copies the graph it is given, so every intermediate state stays valid.
     """
 
-    if ground_truth.void is not None:
-        raise NotImplementedError("void regions are not yet supported")
-
-    overlap_table = OverlapTable.from_labels(ground_truth.labels, prediction.labels)
+    overlap_table = OverlapTable.from_labels(
+        ground_truth.labels, prediction.labels, ground_truth.void
+    )
     candidate_graph = construct_candidate_graph(overlap_table)
     disambiguated_graph = disambiguate_bidirectional_edges(overlap_table, candidate_graph)
     path_free_graph = remove_paths(overlap_table, disambiguated_graph)
