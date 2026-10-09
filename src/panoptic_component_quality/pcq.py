@@ -1,7 +1,7 @@
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from functools import cached_property
-from typing import Literal, NewType, get_args
+from typing import Literal, NewType, TypeAlias, get_args
 
 import numpy as np
 import numpy.typing as npt
@@ -20,6 +20,7 @@ SegmentLabels = npt.NDArray[np.int32]  # 0 = background, > 0 = segment id
 
 type EdgeSet = set[tuple[NodeId, NodeId]]
 
+type JSON = dict[str, JSON] | list[JSON] | str | int | float | bool | None
 
 @dataclass(frozen=True, slots=True)
 class PredictionMap:
@@ -417,14 +418,13 @@ class CandidateGraph:
 
 @dataclass(frozen=True)
 class PCQResult:
-    overlap_table: OverlapTable = field(
-        compare=False, repr=False
-    )  # lookup table; excluded from result equality
+    overlap_table: OverlapTable = field(compare=False) # lookup table; excluded from result equality
     components: frozenset[Component]
     unmatched_prediction_segments: frozenset[SegmentId]
     unmatched_ground_truth_segments: frozenset[SegmentId]
     lambda_merge: float
     lambda_split: float
+
     ### Metric
 
     @cached_property
@@ -433,7 +433,7 @@ class PCQResult:
 
     @cached_property
     def sq(self) -> float:
-        """Average union_iou of components; 1 for empty-vs-empty, 0 when only FP/FN exist."""
+        """iou_sum / #components; 1 for empty-vs-empty, 0 when only FP/FN exist."""
 
         if not self.components:
             has_segments = bool(
@@ -441,13 +441,20 @@ class PCQResult:
             )
             return 0.0 if has_segments else 1.0
 
-        return (
-            sum(
-                self.overlap_table.union_iou(c.ground_truth_segments, c.prediction_segments)
-                for c in self.components
+        return self.iou_sum / self.num_components
+
+    @cached_property
+    def component_ious(self) -> dict[Component, float]:
+        return {
+            component: self.overlap_table.union_iou(
+                component.ground_truth_segments, component.prediction_segments
             )
-            / self.num_components
-        )
+            for component in self.components
+        }
+
+    @cached_property
+    def iou_sum(self) -> float:
+        return sum(self.component_ious.values())
 
     @cached_property
     def rq(self) -> float:
@@ -543,7 +550,7 @@ class PCQResult:
         )
         return "\n".join(
             [
-                f"PCQ = {self.pcq:.4f}  (SQ = {self.sq:.4f}, RQ = {self.rq:.4f}, "
+                f"{self.__repr__()}, "
                 f"λ_split = {self.lambda_split:g}, λ_merge = {self.lambda_merge:g})",
                 f"components: {self.num_components} ({counts})",
                 f"unmatched ground truth segments: {self.num_unmatched_ground_truth_segments}",
@@ -551,6 +558,32 @@ class PCQResult:
             ]
         )
 
+    def __repr__(self) -> str:
+        return f"PCQ = {self.pcq:.3f}  (SQ = {self.sq:.3f}, RQ = {self.rq:.3f}"
+
+    def to_json(self) -> dict[str, JSON]:
+        return {
+            "lambda_merge": self.lambda_merge,
+            "lambda_split": self.lambda_split,
+            "pcq": self.pcq,
+            "sq": self.sq,
+            "rq": self.rq,
+            "TP": self.TP,
+            "FP": self.FP,
+            "FN": self.FN,
+            "iou_sum": self.iou_sum,
+            "component_counts": {
+                component_type: count
+                for component_type, count in self.component_counts.items()
+            },
+            "num_components": self.num_components,
+            "num_unmatched_prediction_segments": self.num_unmatched_prediction_segments,
+            "num_unmatched_ground_truth_segments": self.num_unmatched_ground_truth_segments,
+            "num_split_edges": self.num_split_edges,
+            "num_merge_edges": self.num_merge_edges,
+            "extra_split_edges": self.extra_split_edges,
+            "extra_merge_edges": self.extra_merge_edges,
+        }
 
 def format_report(result: PCQResult) -> str:
     components = sorted(
