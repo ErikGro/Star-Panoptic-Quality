@@ -5,6 +5,7 @@ from panoptic_component_quality import (
     CleanComponent,
     GroundTruthMap,
     MergeComponent,
+    OverlapTable,
     PredictionMap,
     SegmentId,
     SplitComponent,
@@ -184,3 +185,52 @@ def test_void_shape_mismatch_is_rejected() -> None:
 def test_void_overlapping_labelled_ground_truth_is_rejected() -> None:
     with pytest.raises(ValueError):
         evaluate([1, 1], [1, 1], [True, False])
+
+
+def test_sparse_labels_are_handled_without_a_dense_table() -> None:
+    # ids in the millions would need a ~10^6 x 10^6 table if it were sized by the largest
+    # id; compaction keeps the contingency table dense and tiny.
+    result = evaluate([0, 1_000_000, 1_000_000], [0, 1_000_000, 1_000_000])
+
+    assert result.components == frozenset(
+        {CleanComponent(SegmentId(1_000_000), SegmentId(1_000_000))}
+    )
+    assert result.pcq == 1.0
+
+
+def test_results_report_original_ids_per_side() -> None:
+    result = evaluate([7, 7, 0], [42, 42, 0])
+
+    assert result.components == frozenset({CleanComponent(SegmentId(7), SegmentId(42))})
+    assert result.pcq == 1.0
+
+
+def test_union_iou_rejects_an_unknown_segment_id() -> None:
+    # ids 0, 5, 9 are present; 7 is not. searchsorted would silently read segment 9's row,
+    # so union_iou must reject it instead of returning a wrong IoU.
+    table = OverlapTable.from_labels(
+        np.array([0, 5, 9], dtype=np.int32), np.array([0, 5, 9], dtype=np.int32)
+    )
+
+    with pytest.raises(KeyError):
+        table.union_iou([SegmentId(7)], [SegmentId(5)])
+
+
+def test_union_iou_rejects_a_segment_id_above_the_range() -> None:
+    table = OverlapTable.from_labels(
+        np.array([0, 5, 9], dtype=np.int32), np.array([0, 5, 9], dtype=np.int32)
+    )
+
+    with pytest.raises(KeyError):
+        table.union_iou([SegmentId(5)], [SegmentId(99)])
+
+
+def test_union_iou_rejects_background_as_a_segment_id() -> None:
+    # 0 is always present in the table as background, so it passes a bare searchsorted;
+    # it must still be rejected as not a real segment.
+    table = OverlapTable.from_labels(
+        np.array([0, 5, 9], dtype=np.int32), np.array([0, 5, 9], dtype=np.int32)
+    )
+
+    with pytest.raises(KeyError):
+        table.union_iou([SegmentId(0)], [SegmentId(5)])

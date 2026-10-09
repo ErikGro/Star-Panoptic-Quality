@@ -11,7 +11,7 @@ import numpy.typing as npt
 # a label as it appears in its own label map
 SegmentId = NewType("SegmentId", int)
 
-# internal graph id: ground-truth label, or prediction label + offset
+# internal graph id: ground-truth dense index, or prediction dense index + offset
 NodeId = NewType("NodeId", int)
 
 SegmentMask = npt.NDArray[np.bool_]  # binary mask
@@ -109,19 +109,8 @@ class MergeComponent:
 Component = CleanComponent | SplitComponent | MergeComponent
 
 
-def intersection_counts(
-    ground_truth: SegmentLabels, prediction: SegmentLabels
-) -> npt.NDArray[np.int64]:
-    """counts[g, p] = the area of the intersection of ground-truth segment g and
-    predicted segment p. Row and column 0 are background.
-
-    The contingency table is sized by the largest label id, so ids are expected to be
-    dense; sparse large ids allocate a correspondingly large dense table.
-
-    counts.sum(axis=1) gives each ground-truth segment's total area.
-    counts.sum(axis=0) gives each predicted segment's total area.
-    IoU for any pair is counts[g, p] / (area_gt[g] + area_pred[p] - counts[g, p])
-    """
+def validate_label_maps(ground_truth: SegmentLabels, prediction: SegmentLabels) -> None:
+    """Shared preconditions for a ground-truth / prediction label-map pair."""
 
     if ground_truth.shape != prediction.shape:
         raise ValueError(
@@ -134,43 +123,101 @@ def intersection_counts(
     if ground_truth.min() < 0 or prediction.min() < 0:
         raise ValueError("labels must be non-negative (0 = background, > 0 = segment id)")
 
-    num_ground_truth = int(ground_truth.max()) + 1
-    num_prediction = int(prediction.max()) + 1
 
-    flat = ground_truth.ravel().astype(np.int64) * num_prediction + prediction.ravel()
+def compact_labels(labels: SegmentLabels) -> tuple[npt.NDArray[np.intp], npt.NDArray[np.int32]]:
+    """Map arbitrary non-negative labels to dense indices, reserving index 0 for background.
+
+    Returns the index map (same shape as `labels`) and the sorted original ids, where
+    `ids[i]` is the original label of dense index `i` and `ids[0] == 0`. Indexing the
+    contingency table by dense indices means sparse large labels never allocate a
+    correspondingly large dense table.
+    """
+
+    ids = np.unique(labels)
+    if ids[0] != 0:
+        ids = np.concatenate((np.array([0], dtype=ids.dtype), ids))
+    return np.searchsorted(ids, labels), ids
+
+
+def intersection_counts(
+    ground_truth_index: npt.NDArray[np.intp],
+    prediction_index: npt.NDArray[np.intp],
+    num_ground_truth: int,
+    num_prediction: int,
+) -> npt.NDArray[np.int64]:
+    """counts[g, p] = the area of the intersection of ground-truth segment g and
+    predicted segment p, with g and p the dense indices from `compact_labels`.
+    Row and column 0 are background.
+
+    counts.sum(axis=1) gives each ground-truth segment's total area.
+    counts.sum(axis=0) gives each predicted segment's total area.
+    IoU for any pair is counts[g, p] / (area_gt[g] + area_pred[p] - counts[g, p])
+    """
+
+    flat = ground_truth_index.ravel().astype(np.int64) * num_prediction + prediction_index.ravel()
     counts = np.bincount(flat, minlength=num_ground_truth * num_prediction)
 
     return counts.reshape(num_ground_truth, num_prediction)
 
 
 def void_overlap_counts(
-    void: SegmentMask, prediction: SegmentLabels, num_prediction: int
+    void: SegmentMask, prediction_index: npt.NDArray[np.intp], num_prediction: int
 ) -> npt.NDArray[np.int64]:
-    """overlap[p] = the area of predicted segment p that falls in the ground-truth void.
-    Index 0 is background.
+    """overlap[p] = the area of predicted segment p (a dense index) that falls in the
+    ground-truth void. Index 0 is background.
 
     Discounted from the IoU union so void pixels never penalise a prediction, and used
     to drop an unmatched prediction that lies mostly in the void.
     """
 
-    if void.shape != prediction.shape:
-        raise ValueError(f"void shape {void.shape} != prediction shape {prediction.shape}")
+    if void.shape != prediction_index.shape:
+        raise ValueError(f"void shape {void.shape} != prediction shape {prediction_index.shape}")
     if void.dtype != np.bool_:
         raise ValueError(f"void mask must be boolean, got dtype {void.dtype}")
 
-    return np.bincount(prediction[void], minlength=num_prediction).astype(np.int64)
+    return np.bincount(prediction_index[void], minlength=num_prediction).astype(np.int64)
+
+
+def dense_indices(
+    ids: npt.NDArray[np.int32], segment_ids: Iterable[SegmentId]
+) -> npt.NDArray[np.intp]:
+    """Dense indices of `segment_ids` within the sorted `ids`; raises on an id not present,
+    or on 0, since background is not a segment id.
+
+    `searchsorted` alone would return an insertion point for a missing id and silently read
+    the wrong segment, so each result is checked against the id it actually landed on. 0 is
+    rejected up front because it is always present in `ids` as background. The range check
+    runs first, because `ids[indices]` would otherwise go out of bounds for an id larger
+    than everything in the map.
+    """
+
+    requested = np.asarray(list(segment_ids), dtype=np.int64)
+    indices = np.searchsorted(ids, requested)
+    found = (indices < len(ids)) & (requested != 0)
+    found[found] = ids[indices[found]] == requested[found]
+    if not found.all():
+        raise KeyError(
+            f"segment ids not in this map (0 is background, not a segment): "
+            f"{requested[~found].tolist()}"
+        )
+    return indices
 
 
 @dataclass(frozen=True, eq=False)
 class OverlapTable:
     """Pixel-count contingency table between a ground-truth and a prediction label map.
 
-    Prediction ids are offset by `offset` so ground-truth and prediction ids
-    never share an integer; `offset` is larger than every ground-truth id.
+    Labels are compacted to dense indices (via `compact_labels`), so `counts` is indexed
+    by index, not by the original segment id. `ground_truth_ids` and `prediction_ids` map
+    each index back to its original id (index 0 is background on both). Prediction indices
+    are offset by `offset` as graph nodes so ground-truth and prediction never share an
+    integer; `offset` is larger than every ground-truth index.
     """
 
-    counts: npt.NDArray[np.int64]  # (num_gt + 1, num_pred + 1)
-    void_overlap: npt.NDArray[np.int64]  # (num_pred + 1,), void ∩ prediction per pred label
+    counts: npt.NDArray[np.int64]  # (num_gt + 1, num_pred + 1), indexed by dense index
+    void_overlap: npt.NDArray[np.int64]  # (num_pred + 1,), void ∩ prediction per pred index
+    ground_truth_ids: npt.NDArray[np.int32]  # (num_gt + 1,), index -> original id, [0] == 0
+    prediction_ids: npt.NDArray[np.int32]  # (num_pred + 1,), index -> original id, [0] == 0
 
     @classmethod
     def from_labels(
@@ -179,18 +226,25 @@ class OverlapTable:
         prediction: SegmentLabels,
         void: SegmentMask | None = None,
     ) -> OverlapTable:
-        counts = intersection_counts(ground_truth, prediction)
+        validate_label_maps(ground_truth, prediction)
+
+        ground_truth_index, ground_truth_ids = compact_labels(ground_truth)
+        prediction_index, prediction_ids = compact_labels(prediction)
+
+        counts = intersection_counts(
+            ground_truth_index, prediction_index, len(ground_truth_ids), len(prediction_ids)
+        )
         counts.flags.writeable = False  # cached areas below must not go stale
 
         if void is None:
             void_overlap = np.zeros(counts.shape[1], dtype=np.int64)
         else:
-            void_overlap = void_overlap_counts(void, prediction, counts.shape[1])
+            void_overlap = void_overlap_counts(void, prediction_index, counts.shape[1])
             if np.any(void & (ground_truth > 0)):
                 raise ValueError("void mask overlaps labelled ground-truth segments")
         void_overlap.flags.writeable = False
 
-        return cls(counts, void_overlap)
+        return cls(counts, void_overlap, ground_truth_ids, prediction_ids)
 
     @property
     def offset(self) -> int:
@@ -210,46 +264,55 @@ class OverlapTable:
     def ground_truth_nodes(self) -> frozenset[NodeId]:
         """Every non-empty ground-truth segment, as graph nodes."""
 
-        labels = np.flatnonzero(self.ground_truth_area[1:] > 0) + 1
-        return frozenset(self.ground_truth_node(int(label)) for label in labels)
+        indices = np.flatnonzero(self.ground_truth_area[1:] > 0) + 1
+        return frozenset(self.ground_truth_node(int(index)) for index in indices)
 
     @cached_property
     def prediction_nodes(self) -> frozenset[NodeId]:
         """Every non-empty prediction segment, as graph nodes."""
 
-        labels = np.flatnonzero(self.prediction_area[1:] > 0) + 1
-        return frozenset(self.prediction_node(int(label)) for label in labels)
+        indices = np.flatnonzero(self.prediction_area[1:] > 0) + 1
+        return frozenset(self.prediction_node(int(index)) for index in indices)
 
-    ### Node encoding: the only place that knows how labels map to graph nodes
+    ### Node encoding: the only place that knows how indices map to graph nodes
 
-    def ground_truth_node(self, label: int) -> NodeId:
-        return NodeId(label)
+    def ground_truth_node(self, index: int) -> NodeId:
+        return NodeId(index)
 
-    def prediction_node(self, label: int) -> NodeId:
-        return NodeId(label + self.offset)
+    def prediction_node(self, index: int) -> NodeId:
+        return NodeId(index + self.offset)
 
     def is_prediction(self, node: NodeId) -> bool:
         return node >= self.offset
 
+    def index_of(self, node: NodeId) -> int:
+        """The dense index a node refers to within its own map."""
+
+        return node - self.offset if self.is_prediction(node) else node
+
     def label_of(self, node: NodeId) -> SegmentId:
-        return SegmentId(node - self.offset if self.is_prediction(node) else node)
+        """The original segment id a node refers to, for user-facing results."""
+
+        index = self.index_of(node)
+        ids = self.prediction_ids if self.is_prediction(node) else self.ground_truth_ids
+        return SegmentId(int(ids[index]))
 
     ### Lookups
 
     def area(self, node: NodeId) -> int:
-        label = self.label_of(node)
+        index = self.index_of(node)
         if self.is_prediction(node):
-            return int(self.prediction_area[label])
-        return int(self.ground_truth_area[label])
+            return int(self.prediction_area[index])
+        return int(self.ground_truth_area[index])
 
     def prediction_mostly_void(self, node: NodeId) -> bool:
         """Whether over half of a prediction segment's area falls in the ground-truth void.
         Such an unmatched prediction is ignored rather than charged as a false positive.
         """
 
-        label = self.label_of(node)
-        area = int(self.prediction_area[label])
-        return area > 0 and int(self.void_overlap[label]) > 0.5 * area
+        index = self.index_of(node)
+        area = int(self.prediction_area[index])
+        return area > 0 and int(self.void_overlap[index]) > 0.5 * area
 
     def larger_node(self, first: NodeId, second: NodeId) -> NodeId:
         """The larger of the two segments by area. Ties go to `first`."""
@@ -259,7 +322,8 @@ class OverlapTable:
     def union_iou(
         self, ground_truths: Iterable[SegmentId], predictions: Iterable[SegmentId]
     ) -> float:
-        """IoU of the union of `ground_truths` and the union of `predictions`.
+        """IoU of the union of `ground_truths` and the union of `predictions`, given as
+        original segment ids. Raises KeyError if an id is not in this table.
 
         Segments within one map do not overlap, so both union areas and their
         intersection are plain sums over the contingency table. The part of the
@@ -267,14 +331,27 @@ class OverlapTable:
         so void pixels never penalise a prediction.
         """
 
-        ground_truth_labels = list(ground_truths)
-        prediction_labels = list(predictions)
+        return self.index_union_iou(
+            dense_indices(self.ground_truth_ids, ground_truths),
+            dense_indices(self.prediction_ids, predictions),
+        )
 
-        intersection = int(self.counts[np.ix_(ground_truth_labels, prediction_labels)].sum())
-        void = int(self.void_overlap[prediction_labels].sum())
+    def index_union_iou(
+        self,
+        ground_truth_index: npt.NDArray[np.intp],
+        prediction_index: npt.NDArray[np.intp],
+    ) -> float:
+        """union_iou for dense indices into this table; the shared numeric core.
+
+        Indices must come from this table (via `index_of` or `dense_indices`); it does no
+        validation, and a negative index would wrap around to the wrong segment.
+        """
+
+        intersection = int(self.counts[np.ix_(ground_truth_index, prediction_index)].sum())
+        void = int(self.void_overlap[prediction_index].sum())
         union = (
-            int(self.ground_truth_area[ground_truth_labels].sum())
-            + int(self.prediction_area[prediction_labels].sum())
+            int(self.ground_truth_area[ground_truth_index].sum())
+            + int(self.prediction_area[prediction_index].sum())
             - intersection
             - void
         )
@@ -290,16 +367,22 @@ class OverlapTable:
         if any(self.is_prediction(node) == self.is_prediction(center) for node in nodes[1:]):
             raise ValueError("leaves must all be on the opposite side from the center")
 
-        return self.union_iou(
-            (self.label_of(node) for node in nodes if not self.is_prediction(node)),
-            (self.label_of(node) for node in nodes if self.is_prediction(node)),
+        return self.index_union_iou(
+            np.array(
+                [self.index_of(node) for node in nodes if not self.is_prediction(node)],
+                dtype=np.intp,
+            ),
+            np.array(
+                [self.index_of(node) for node in nodes if self.is_prediction(node)],
+                dtype=np.intp,
+            ),
         )
 
     def __str__(self) -> str:
-        header = ["gt\\pred", *(str(label) for label in range(self.counts.shape[1]))]
+        header = ["gt\\pred", *(str(int(label)) for label in self.prediction_ids)]
         rows = [
-            [str(ground_truth_label), *(str(count) for count in row)]
-            for ground_truth_label, row in enumerate(self.counts.tolist())
+            [str(int(self.ground_truth_ids[index])), *(str(count) for count in row)]
+            for index, row in enumerate(self.counts.tolist())
         ]
         table = [header, *rows]
         widths = [max(len(cell) for cell in column) for column in zip(*table, strict=True)]
@@ -627,7 +710,7 @@ def construct_candidate_graph(overlap_table: OverlapTable) -> CandidateGraph:
         inner, prediction_area, out=np.zeros(inner.shape), where=prediction_area > 0
     )
 
-    # `inner` drops row and column 0, so inner index + 1 is the label.
+    # `inner` drops row and column 0, so inner index + 1 is the dense index.
     def node_pair(row: np.intp, column: np.intp) -> tuple[NodeId, NodeId]:
         return (
             overlap_table.ground_truth_node(int(row) + 1),
