@@ -1,6 +1,7 @@
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cached_property
+from itertools import chain, combinations
 from typing import Literal, NewType, TypeAlias, get_args
 
 import numpy as np
@@ -320,11 +321,6 @@ class OverlapTable:
         area = int(self.prediction_area[index])
         return area > 0 and int(self.void_overlap[index]) > 0.5 * area
 
-    def larger_node(self, first: NodeId, second: NodeId) -> NodeId:
-        """The larger of the two segments by area. Ties go to `first`."""
-
-        return first if self.area(first) >= self.area(second) else second
-
     def union_iou(
         self, ground_truths: Iterable[SegmentId], predictions: Iterable[SegmentId]
     ) -> float:
@@ -404,34 +400,31 @@ class CandidateGraph:
 
     Invariant: each node has at most one outgoing edge. Holds because segments
     within a map do not overlap and the threshold is strictly > 0.5, so no segment
-    can give more than half its area to two disjoint segments. The same threshold
-    also rules out cycles, so the graph is a forest of in-trees.
+    can give more than half its area to two disjoint segments.
 
-    The two indices must agree, so `add_edge` and `remove_edge` are the only
-    operations that write to the fields; everything else is built on them.
+    The same threshold makes area strictly increase along every chain u -> v -> w
+    with u != w: v holds over half of u and gives over half of itself to w, and u and
+    w are disjoint, so |v| > |u|. The only cycles are therefore bidirectional pairs,
+    and each connected component is an in-tree whose root is either one node without
+    an outgoing edge or one bidirectional pair. `select_star_forest` relies on this.
+
+    The two indices must agree, so `add_edge` is the only operation that writes to
+    the fields.
     """
 
     incoming: dict[NodeId, set[NodeId]] = field(default_factory=dict)  # center -> leaves
     outgoing: dict[NodeId, NodeId] = field(default_factory=dict)  # leaf -> center
 
-    def copy(self) -> CandidateGraph:
-        """A copy that shares nothing: the per-center leaf sets are copied too."""
+    @classmethod
+    def from_edges(cls, edges: Iterable[tuple[NodeId, NodeId]]) -> CandidateGraph:
+        """A graph holding exactly `edges`, each given as (leaf, center)."""
 
-        return CandidateGraph(
-            incoming={center: set(leaves) for center, leaves in self.incoming.items()},
-            outgoing=dict(self.outgoing),
-        )
+        graph = cls()
+        for leaf, center in edges:
+            graph.add_edge(leaf, center)
+        return graph
 
     ### Queries
-
-    def degree_in(self, node: NodeId) -> int:
-        return len(self.incoming.get(node, ()))
-
-    def degree_out(self, node: NodeId) -> int:
-        return 1 if node in self.outgoing else 0
-
-    def center_of(self, node: NodeId) -> NodeId | None:
-        return self.outgoing.get(node)
 
     def leaves_of(self, node: NodeId) -> frozenset[NodeId]:
         return frozenset(self.incoming.get(node, ()))
@@ -440,7 +433,7 @@ class CandidateGraph:
     def path_nodes(self) -> set[NodeId]:
         """Nodes that are both a center and a leaf: the PCQ invariant violations.
 
-        `remove_paths` empties this set; `build_result` asserts that it is empty.
+        `select_star_forest` never produces one; `build_result` asserts there are none.
         """
 
         return self.incoming.keys() & self.outgoing.keys()
@@ -469,40 +462,6 @@ class CandidateGraph:
 
         self.outgoing[leaf] = center
         self.incoming.setdefault(center, set()).add(leaf)
-
-    def remove_edge(self, leaf: NodeId, center: NodeId) -> None:
-        if self.outgoing.get(leaf) != center:
-            raise KeyError(f"edge {leaf} -> {center} is not in the graph")
-
-        del self.outgoing[leaf]
-
-        leaves = self.incoming[center]
-        leaves.remove(leaf)
-        if not leaves:
-            del self.incoming[center]  # keeps `incoming` keyed by actual centers
-
-    def remove_outgoing_edge(self, leaf: NodeId) -> NodeId | None:
-        """Remove the (at most one) edge out of `leaf`, so it stops having a center.
-        Returns the former center, or None if there was none.
-        """
-
-        center = self.outgoing.get(leaf)
-
-        if center is None:
-            return None
-
-        self.remove_edge(leaf, center)
-        return center
-
-    def remove_incoming_edges(self, center: NodeId) -> frozenset[NodeId]:
-        """Remove every edge pointing at `center`, so it stops being a center."""
-
-        removed = frozenset(self.incoming.get(center, ()))
-
-        for leaf in removed:
-            self.remove_edge(leaf, center)
-
-        return removed
 
 
 @dataclass(frozen=True)
@@ -751,91 +710,165 @@ def bidirectional_pairs(overlap_table: OverlapTable, graph: CandidateGraph) -> E
     }
 
 
-def disambiguate_bidirectional_edges(
+### Star forest selection: exact maximisation of the summed component IoU
+
+# Bounds the exhaustive search at one center to 2^16 IoU evaluations; see `solve_node`.
+MAX_CONTESTED_LEAVES = 16
+
+
+@dataclass(frozen=True)
+class SubtreeSolution:
+    """The best IoU sum of the components inside the subtree below a node, for each
+    role the node can play towards its parent. A component the node joins as a leaf
+    belongs to its parent and is counted there.
+
+    value_as_leaf:  the node is a leaf of its parent, so it centers nothing.
+    value_as_root:  the node is not a leaf of its parent; it centers `kept_leaves`,
+                    or is unmatched if that set is empty.
+    """
+
+    value_as_leaf: float
+    value_as_root: float
+    kept_leaves: frozenset[NodeId]
+
+
+def solve_node(
+    overlap_table: OverlapTable,
+    node: NodeId,
+    children: frozenset[NodeId],
+    solutions: Mapping[NodeId, SubtreeSolution],
+) -> SubtreeSolution:
+    """The solution for `node`, given the solutions of all its children.
+
+    A child that would center nothing anyway joins `node` for free: it gives up no
+    component of its own, and adding a leaf always raises a star's IoU, because the
+    leaf brings more intersection (over half its area) than union. Only the remaining
+    *contested* children need a decision, since joining gives up the star they would
+    center; every subset of them is tried. Exact ties keep the first option tried:
+    unmatched, then stars joining fewer contested children, in node order.
+    """
+
+    children_total = sum(solutions[child].value_as_root for child in children)
+    contested = sorted(child for child in children if solutions[child].kept_leaves)
+    free = children.difference(contested)
+
+    if len(contested) > MAX_CONTESTED_LEAVES:
+        raise ValueError(
+            f"{overlap_table.name_of(node)} has {len(contested)} leaves that would also "
+            f"center their own stars; exact selection would evaluate 2^{len(contested)} "
+            f"stars (MAX_CONTESTED_LEAVES = {MAX_CONTESTED_LEAVES})"
+        )
+
+    def star(joined: tuple[NodeId, ...]) -> tuple[float, frozenset[NodeId]]:
+        leaves = free.union(joined)
+        given_up = sum(
+            solutions[child].value_as_root - solutions[child].value_as_leaf for child in joined
+        )
+        return overlap_table.node_union_iou(node, leaves) + children_total - given_up, leaves
+
+    joinings = chain.from_iterable(
+        combinations(contested, size) for size in range(len(contested) + 1)
+    )
+    unmatched: tuple[float, frozenset[NodeId]] = (children_total, frozenset())
+    stars = [star(joined) for joined in joinings if free or joined]
+    value, kept_leaves = max([unmatched, *stars], key=lambda option: option[0])
+
+    return SubtreeSolution(
+        value_as_leaf=children_total, value_as_root=value, kept_leaves=kept_leaves
+    )
+
+
+def pre_order(root: NodeId, children: Callable[[NodeId], frozenset[NodeId]]) -> list[NodeId]:
+    """Every node of the tree below `root`, each before its children. Iterative, so a
+    long chain cannot hit the recursion limit."""
+
+    order: list[NodeId] = []
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        order.append(node)
+        stack.extend(children(node))
+    return order
+
+
+def kept_edges(
+    root: NodeId,
+    children: Callable[[NodeId], frozenset[NodeId]],
+    solutions: Mapping[NodeId, SubtreeSolution],
+) -> list[tuple[NodeId, NodeId]]:
+    """Read the chosen (leaf, center) edges off the solutions, from the root down.
+
+    Every node on the stack is not a leaf of its parent, so it centers its kept leaves.
+    Its other children are not its leaves either, so they go on the stack; its kept
+    leaves center nothing, so their children go on the stack too.
+    """
+
+    edges: list[tuple[NodeId, NodeId]] = []
+    stack = [root]
+    while stack:
+        center = stack.pop()
+        kept = solutions[center].kept_leaves
+        edges.extend((leaf, center) for leaf in kept)
+        stack.extend(children(center) - kept)
+        stack.extend(grandchild for leaf in kept for grandchild in children(leaf))
+    return edges
+
+
+def solve_tree(
+    overlap_table: OverlapTable, graph: CandidateGraph, root: NodeId
+) -> tuple[float, list[tuple[NodeId, NodeId]]]:
+    """The best star forest within the in-tree hanging off `root`: its IoU sum and edges."""
+
+    def children(node: NodeId) -> frozenset[NodeId]:
+        # Excluding `root` drops the edge from `root` to the other end of a bidirectional
+        # pair, so `root` is never a leaf. Without a pair, `root` is nobody's leaf anyway.
+        return graph.leaves_of(node) - {root}
+
+    solutions: dict[NodeId, SubtreeSolution] = {}
+    for node in reversed(pre_order(root, children)):  # children before their parents
+        solutions[node] = solve_node(overlap_table, node, children(node), solutions)
+
+    return solutions[root].value_as_root, kept_edges(root, children, solutions)
+
+
+def select_star_forest(
     overlap_table: OverlapTable, candidate_graph: CandidateGraph
 ) -> CandidateGraph:
-    """2. Disambiguate bidirectional edges by deciding which end is the center.
+    """2. Select, exactly, the star forest with the largest sum of component IoUs.
 
-    A node is either a center or a leaf, never both, so that no segment is counted
-    twice. Order-independent: each node has at most one outgoing edge, so the pairs
-    are disjoint and a removal only touches its own pair.
+    A star forest is a subset of the candidate edges in which no node is both a center
+    and a leaf. The objective does not depend on either lambda: it is the PCQ
+    numerator, and equals PCQ up to a constant factor at lambda_merge == lambda_split
+    == 1, where the RQ denominator does not depend on the assignment (except for
+    mostly-void predictions, which are charged only when matched).
+
+    The objective is a sum over components, so each connected component of the
+    candidate graph is solved on its own, and a segment's role never depends on
+    segments it is not connected to. Each is an in-tree (see `CandidateGraph`), solved
+    bottom-up by `solve_node`. A tree rooted at a bidirectional pair is solved once
+    from each end; the other end then becomes a child of the root that may or may not
+    join it, so the two solutions cover every choice, including dropping both edges.
+
+    Among forests with exactly equal IoU sums (up to floating-point rounding), which one
+    is returned follows node order, so the components can then depend on the labels;
+    PCQ at lambda == 1 cannot.
     """
 
-    graph = candidate_graph.copy()
+    single_roots = [
+        center for center in candidate_graph.incoming if center not in candidate_graph.outgoing
+    ]
+    trees = [solve_tree(overlap_table, candidate_graph, root) for root in single_roots] + [
+        max(  # an exact tie goes to the ground truth, which comes first
+            solve_tree(overlap_table, candidate_graph, ground_truth_node),
+            solve_tree(overlap_table, candidate_graph, prediction_node),
+            key=lambda tree: tree[0],
+        )
+        for ground_truth_node, prediction_node in bidirectional_pairs(
+            overlap_table, candidate_graph
+        )
+    ]
 
-    for ground_truth_node, prediction_node in bidirectional_pairs(overlap_table, graph):
-        ground_truth_degree = graph.degree_in(ground_truth_node)
-        prediction_degree = graph.degree_in(prediction_node)
-
-        if ground_truth_degree > 1 and prediction_degree == 1:
-            # The ground truth already centers several leaves, the prediction
-            # only this one -> the ground truth wins the center role.
-            center = ground_truth_node
-        elif prediction_degree > 1 and ground_truth_degree == 1:
-            center = prediction_node
-        else:
-            # Either a clean 1:1 match or both center several leaves. Break by area;
-            # exact ties resolve to the ground truth (larger_node favours `first`).
-            center = overlap_table.larger_node(ground_truth_node, prediction_node)
-
-        # `center` keeps its incoming edges; dropping its outgoing edge is what
-        # stops it from also being a leaf.
-        graph.remove_outgoing_edge(center)
-
-    return graph
-
-
-def remove_paths(overlap_table: OverlapTable, candidate_graph: CandidateGraph) -> CandidateGraph:
-    """3. Break every path, so that no node is both a center and a leaf.
-
-    Greedy local approximation: each path node is folded into its center, or kept as
-    a center of its own, by whichever gives the larger local contribution to
-    PCQ = Σ IoU / (N + ½FP + ½FN).
-    """
-
-    graph = candidate_graph.copy()
-
-    # Resolve the nodes with the most leaves at stake first. Order could matter in
-    # principle, since resolving one changes the leaves a later one sees, but no
-    # relabelling has been found that changes the result.
-    for path_node in sorted(graph.path_nodes, key=graph.degree_in, reverse=True):
-        if graph.degree_in(path_node) == 0 or graph.degree_out(path_node) == 0:
-            continue  # solved by an earlier iteration
-
-        center = graph.center_of(path_node)
-        if center is None:
-            continue  # unreachable given degree_out above; narrows the type
-
-        own_leaves = graph.leaves_of(path_node)
-        other_leaves = graph.leaves_of(center) - {path_node}
-
-        # Cross-multiplied so neither ratio has to be divided out. Greedy: comparing
-        # local ratios equals maximising PCQ only when this component is the whole
-        # image, i.e. the rest of the graph contributes nothing to the global ratio.
-        orphaned = sum(1 for leaf in own_leaves if graph.degree_in(leaf) == 0)
-
-        # merge: fold path_node into center (one component); path_node's own pure
-        # leaves lose their only edge and become unmatched.
-        merge_numerator = overlap_table.node_union_iou(center, other_leaves | {path_node})
-        merge_denominator = 1 + 0.5 * orphaned
-
-        # split: path_node keeps its leaves as its own component; center keeps the rest.
-        split_numerator = overlap_table.node_union_iou(
-            center, other_leaves
-        ) + overlap_table.node_union_iou(path_node, own_leaves)
-        if other_leaves:
-            split_denominator = 2.0
-        elif graph.degree_out(center) == 1:
-            split_denominator = 1.0  # center stays matched as a leaf elsewhere
-        else:
-            split_denominator = 1.5  # center loses its last leaf -> unmatched
-
-        if split_numerator * merge_denominator > merge_numerator * split_denominator:
-            graph.remove_outgoing_edge(path_node)  # path_node stays a center
-        else:
-            graph.remove_incoming_edges(path_node)  # path_node stays a leaf
-
-    return graph
+    return CandidateGraph.from_edges(edge for _, edges in trees for edge in edges)
 
 
 def make_component(
@@ -871,10 +904,10 @@ def build_result(
     lambda_merge: float,
     lambda_split: float,
 ) -> PCQResult:
-    """4. Read components and unmatched segments off a path-free graph."""
+    """3. Read components and unmatched segments off a path-free graph."""
 
-    # Regression guard, not a runtime risk: every step only removes edges, so degrees
-    # are monotone and a node that was not a path node can never become one.
+    # Regression guard, not a runtime risk: in every tree `select_star_forest` solves, a
+    # node either centers its kept leaves or is a leaf, never both.
     if graph.path_nodes:
         raise ValueError(f"graph still contains path nodes (center and leaf): {graph.path_nodes}")
 
@@ -915,21 +948,22 @@ def evaluate_pcq(
     lambda towards 0 forgives the surplus segments of merges or splits respectively,
     which is appropriate when the reference annotations carry the corresponding bias.
 
+    The components do not depend on either lambda: they maximise the summed IoU, and
+    the lambdas only decide how their surplus segments are charged. So
+    `PCQResult.with_lambdas` rescores the same components without recomputing them.
+
     A ground-truth void mask is discounted from every IoU, so predictions are never
     penalised for covering unlabelled pixels, and an unmatched prediction lying mostly
     in the void is ignored rather than counted as a false positive.
-
-    Each phase copies the graph it is given, so every intermediate state stays valid.
     """
 
     overlap_table = OverlapTable.from_labels(
         ground_truth.labels, prediction.labels, ground_truth.void
     )
     candidate_graph = construct_candidate_graph(overlap_table)
-    disambiguated_graph = disambiguate_bidirectional_edges(overlap_table, candidate_graph)
-    path_free_graph = remove_paths(overlap_table, disambiguated_graph)
+    star_forest = select_star_forest(overlap_table, candidate_graph)
 
-    return build_result(overlap_table, path_free_graph, lambda_merge, lambda_split)
+    return build_result(overlap_table, star_forest, lambda_merge, lambda_split)
 
 
 __all__ = [
