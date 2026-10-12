@@ -297,6 +297,12 @@ class OverlapTable:
         ids = self.prediction_ids if self.is_prediction(node) else self.ground_truth_ids
         return SegmentId(int(ids[index]))
 
+    def name_of(self, node: NodeId) -> str:
+        """A user-facing name for a node: its side and its original label."""
+
+        side = "p" if self.is_prediction(node) else "g"
+        return f"{side}_{self.label_of(node)}"
+
     ### Lookups
 
     def area(self, node: NodeId) -> int:
@@ -684,6 +690,13 @@ def format_report(result: PCQResult) -> str:
         ]
     )
 
+def format_candidate_graph(overlap_table: OverlapTable, graph: CandidateGraph) -> str:
+    """One `leaf -> center` line per edge, in original labels. Ground-truth leaves first."""
+
+    return "\n" + "\n".join(
+        f"{overlap_table.name_of(leaf)} -> {overlap_table.name_of(center)}"
+        for leaf, center in sorted(graph.outgoing.items())
+    )
 
 ### Pipeline: steps that span both the overlap table and the graph
 
@@ -935,4 +948,5 @@ __all__ = [
     "SplitComponent",
     "evaluate_pcq",
     "format_report",
+    "format_candidate_graph"
 ]

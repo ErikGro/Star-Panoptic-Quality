@@ -13,6 +13,7 @@ from .pcq import (
     SplitComponent,
     evaluate_pcq,
     format_report,
+    format_candidate_graph
 )
 
 __all__ = [
@@ -30,4 +31,5 @@ __all__ = [
     "SplitComponent",
     "evaluate_pcq",
     "format_report",
+    "format_candidate_graph"
 ]
