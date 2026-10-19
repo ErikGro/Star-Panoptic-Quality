@@ -661,11 +661,11 @@ class PCQResult:
             "FP": self.FP,
             "FN": self.FN,
             "iou_sum": self.iou_sum,
-            "component_counts": {
-                component_type: count
+            "num_components": self.num_components,
+            **{
+                f"num_{component_type}_components": count
                 for component_type, count in self.component_counts.items()
             },
-            "num_components": self.num_components,
             "num_unmatched_prediction_segments": self.num_unmatched_prediction_segments,
             "num_unmatched_ground_truth_segments": self.num_unmatched_ground_truth_segments,
             "num_split_edges": self.num_split_edges,
