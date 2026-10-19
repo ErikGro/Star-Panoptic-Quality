@@ -932,6 +932,163 @@ def evaluate_pcq(
     return build_result(overlap_table, path_free_graph, lambda_merge, lambda_split)
 
 
+### Panoptic Quality: the panopticapi baseline, on the same overlap table
+
+
+@dataclass(frozen=True)
+class PQResult:
+    """Panoptic quality of a single class, scored as in panopticapi's `pq_compute_single_core`.
+
+    Every match is a one-to-one pair with IoU > 0.5, so matches are `CleanComponent`s.
+    """
+
+    overlap_table: OverlapTable = field(compare=False)  # lookup table; excluded from equality
+    matches: frozenset[CleanComponent]
+    unmatched_prediction_segments: frozenset[SegmentId]
+    unmatched_ground_truth_segments: frozenset[SegmentId]
+
+    ### Metric
+
+    @cached_property
+    def pq(self) -> float:
+        """iou_sum / (TP + 0.5 x FP + 0.5 x FN), which equals SQ x RQ; 1 for empty-vs-empty."""
+
+        denominator = self.TP + 0.5 * self.FP + 0.5 * self.FN
+
+        if denominator == 0:
+            return 1.0
+
+        return self.iou_sum / denominator
+
+    @cached_property
+    def sq(self) -> float:
+        """iou_sum / TP; 1 for empty-vs-empty, 0 when only FP/FN exist."""
+
+        if not self.matches:
+            return 0.0 if self.FP or self.FN else 1.0
+
+        return self.iou_sum / self.TP
+
+    @cached_property
+    def rq(self) -> float:
+        """TP over TP + 0.5 x FP + 0.5 x FN; 1 for empty-vs-empty."""
+
+        denominator = self.TP + 0.5 * self.FP + 0.5 * self.FN
+
+        if denominator == 0:
+            return 1.0
+
+        return self.TP / denominator
+
+    @cached_property
+    def match_ious(self) -> dict[CleanComponent, float]:
+        return {
+            match: self.overlap_table.union_iou(
+                match.ground_truth_segments, match.prediction_segments
+            )
+            for match in self.matches
+        }
+
+    @cached_property
+    def iou_sum(self) -> float:
+        return sum(self.match_ious.values())
+
+    @property
+    def TP(self) -> int:
+        return len(self.matches)
+
+    @property
+    def FP(self) -> int:
+        return len(self.unmatched_prediction_segments)
+
+    @property
+    def FN(self) -> int:
+        return len(self.unmatched_ground_truth_segments)
+
+    # Utility
+
+    def __str__(self) -> str:
+        return "\n".join(
+            [
+                repr(self),
+                f"matches: {self.TP}",
+                f"unmatched ground truth segments: {self.FN}",
+                f"unmatched prediction segments: {self.FP}",
+            ]
+        )
+
+    def __repr__(self) -> str:
+        return f"PQ = {self.pq:.3f}  (SQ = {self.sq:.3f}, RQ = {self.rq:.3f})"
+
+    def to_json(self) -> dict[str, JSON]:
+        return {
+            "pq": self.pq,
+            "sq": self.sq,
+            "rq": self.rq,
+            "TP": self.TP,
+            "FP": self.FP,
+            "FN": self.FN,
+            "iou_sum": self.iou_sum,
+        }
+
+
+def match_segments(overlap_table: OverlapTable) -> EdgeSet:
+    """Pairs with IoU > 0.5, ground truth first.
+
+    Only overlapping pairs can pass the threshold, so only non-zero cells are scored. The
+    matches are unique. The void never overlaps labelled ground truth, so the discounted IoU
+    is the plain IoU against the non-void part of the prediction, and no segment can have
+    IoU > 0.5 with two disjoint segments.
+    """
+
+    matches: EdgeSet = set()
+
+    # `counts[1:, 1:]` drops row and column 0, so inner index + 1 is the dense index.
+    for row, column in np.argwhere(overlap_table.counts[1:, 1:] > 0):
+        ground_truth_node = overlap_table.ground_truth_node(int(row) + 1)
+        prediction_node = overlap_table.prediction_node(int(column) + 1)
+        if overlap_table.node_union_iou(ground_truth_node, [prediction_node]) > 0.5:
+            matches.add((ground_truth_node, prediction_node))
+
+    return matches
+
+
+def evaluate_pq(ground_truth: GroundTruthMap, prediction: PredictionMap) -> PQResult:
+    """Computes PQ for a *single class* given two instance label maps, following
+    panopticapi's `pq_compute_single_core`. Crowd regions are not supported.
+
+    A ground-truth and a prediction segment match when their IoU is > 0.5. Unmatched
+    ground-truth segments are false negatives. Unmatched predictions are false positives,
+    unless they lie mostly in the void. The void is discounted from every IoU, exactly as
+    for PCQ.
+    """
+
+    overlap_table = OverlapTable.from_labels(
+        ground_truth.labels, prediction.labels, ground_truth.void
+    )
+    matches = match_segments(overlap_table)
+    matched = {node for pair in matches for node in pair}
+
+    return PQResult(
+        overlap_table=overlap_table,
+        matches=frozenset(
+            CleanComponent(
+                ground_truth=overlap_table.label_of(ground_truth_node),
+                prediction=overlap_table.label_of(prediction_node),
+            )
+            for ground_truth_node, prediction_node in matches
+        ),
+        unmatched_ground_truth_segments=frozenset(
+            overlap_table.label_of(node) for node in overlap_table.ground_truth_nodes - matched
+        ),
+        unmatched_prediction_segments=frozenset(
+            overlap_table.label_of(node)
+            for node in overlap_table.prediction_nodes - matched
+            if not overlap_table.prediction_mostly_void(node)
+        ),
+    )
+
+
 __all__ = [
     "CandidateGraph",
     "CleanComponent",
@@ -941,12 +1098,14 @@ __all__ = [
     "MergeComponent",
     "OverlapTable",
     "PCQResult",
+    "PQResult",
     "PredictionMap",
     "SegmentId",
     "SegmentLabels",
     "SegmentMask",
     "SplitComponent",
     "evaluate_pcq",
+    "evaluate_pq",
     "format_report",
     "format_candidate_graph"
 ]

@@ -6,12 +6,14 @@ from .pcq import (
     MergeComponent,
     OverlapTable,
     PCQResult,
+    PQResult,
     PredictionMap,
     SegmentId,
     SegmentLabels,
     SegmentMask,
     SplitComponent,
     evaluate_pcq,
+    evaluate_pq,
     format_report,
     format_candidate_graph
 )
@@ -24,12 +26,14 @@ __all__ = [
     "MergeComponent",
     "OverlapTable",
     "PCQResult",
+    "PQResult",
     "PredictionMap",
     "SegmentId",
     "SegmentLabels",
     "SegmentMask",
     "SplitComponent",
     "evaluate_pcq",
+    "evaluate_pq",
     "format_report",
     "format_candidate_graph"
 ]
