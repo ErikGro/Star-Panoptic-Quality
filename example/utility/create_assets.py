@@ -1,66 +1,66 @@
+"""Render reference (blue) and predicted (red) circles from a shared scene URL query string."""
 import urllib.parse
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
-# 1. Parse the input string
-input_str = """refs=0.225%2C0.503%2C0.04%3B0.533%2C0.583%2C0.117%3B0.776%2C0.586
+# Must match scene.ts: encodeCircles normalizes x by width, y by height, and r by width.
+SCENE_WIDTH = 600
+SCENE_HEIGHT = 360
+
+PADDING = 12  # scene pixels around the union of all circles
+OUTPUT_SCALE = 1.0  # output pixels per scene pixel
+ALPHA = round(255 * 0.7)
+OUTPUT_PATH = Path(__file__).resolve().parent / "assets" / "sample_2.png"
+
+QUERY_SAMPLE_1 = """refs=0.225%2C0.503%2C0.04%3B0.533%2C0.583%2C0.117%3B0.776%2C0.586
 %2C0.111%3B0.312%2C0.63%2C0.071&preds=0.279%2C0.581%2C0.118%3B0.512%2C0.583
 %2C0.108%3B0.731%2C0.497%2C0.037%3B0.762%2C0.66%2C0.06%3B0.821%2C0.51%2C0.041"""
 
-parsed = urllib.parse.parse_qs(input_str)
+QUERY_SAMPLE_2 = """refs=0.204%2C0.456%2C0.092%3B0.435%2C0.464%2C0.117%3B0.621%2C0.474
+%2C0.053%3B0.677%2C0.401%2C0.017%3B0.695%2C0.464%2C0.018%3B0.684%2C0.523%2C0.017
+%3B0.661%2C0.571%2C0.017&preds=0.226%2C0.456%2C0.065%3B0.432%2C0.473%2C0.108
+%3B0.64%2C0.473%2C0.073%3B0.133%2C0.451%2C0.024%3B0.15%2C0.381%2C0.017%3B0.18
+%2C0.339%2C0.017%3B0.172%2C0.565%2C0.017%3B0.145%2C0.522%2C0.017""".replace("\n", "")
 
 
-def parse_circles(circle_str):
-    return [tuple(map(float, c.split(","))) for c in circle_str.split(";")]
+def decode_circles(encoded: str) -> np.ndarray:
+    """Mirror of decodeCircles in the TS code: (N, 3) rows of x, y, r in scene pixels."""
+    normalized = np.array([circle.split(",") for circle in encoded.split(";")], dtype=float)
+    return normalized * np.array([SCENE_WIDTH, SCENE_HEIGHT, SCENE_WIDTH])
 
 
-refs = parse_circles(parsed["refs"][0])
-preds = parse_circles(parsed["preds"][0])
-all_circles = refs + preds
-
-# 2. Calculate the global bounding box (min/max bounds of all circles)
-min_x = min(x - r for x, y, r in all_circles)
-max_x = max(x + r for x, y, r in all_circles)
-min_y = min(y - r for x, y, r in all_circles)
-max_y = max(y + r for x, y, r in all_circles)
-
-# Add a small padding margin (2% of the normalized space) so edges don't touch the exact border
-padding = 0.02
-min_x -= padding
-max_x += padding
-min_y -= padding
-max_y += padding
-
-# 3. Determine new dynamic resolution (maintaining the 512 base scale density)
-BASE_RESOLUTION = 512
-width = int((max_x - min_x) * BASE_RESOLUTION)
-height = int((max_y - min_y) * BASE_RESOLUTION)
-
-# Create an empty RGBA image of the tightly cropped size
-image_data = np.zeros((height, width, 4), dtype=np.uint8)
-image_data[:, :, 3] = int(255 * 0.7)  # Alpha to 0.7
-
-# Create fast 1D arrays matching the exact shifted coordinate window for broadcasting
-x_norm = np.linspace(min_x, max_x, width).reshape(1, width)
-y_norm = np.linspace(min_y, max_y, height).reshape(height, 1)
+def circle_mask(circles: np.ndarray, x_coordinates: np.ndarray, y_coordinates: np.ndarray) -> np.ndarray:
+    """True wherever a pixel center lies inside any of the circles."""
+    return np.any(
+        [(x_coordinates - x) ** 2 + (y_coordinates - y) ** 2 <= r**2 for x, y, r in circles],
+        axis=0,
+    )
 
 
-# 4. Draw the circles
-def draw_circles(img_data, circles, channel):
-    for x, y, r in circles:
-        # Broadcasting automatically expands the 1D arrays into a 2D distance grid
-        dist_sq = (x_norm - x) ** 2 + (y_norm - y) ** 2
-        mask = dist_sq <= r**2
-        img_data[mask, channel] = 255
+def main() -> None:
+    query = urllib.parse.parse_qs(QUERY_SAMPLE_2)
+    refs = decode_circles(query["refs"][0])
+    preds = decode_circles(query["preds"][0])
+    all_circles = np.vstack((refs, preds))
+
+    min_corner = (all_circles[:, :2] - all_circles[:, 2:]).min(axis=0) - PADDING
+    max_corner = (all_circles[:, :2] + all_circles[:, 2:]).max(axis=0) + PADDING
+    width, height = np.ceil((max_corner - min_corner) * OUTPUT_SCALE).astype(int)
+
+    # Scene coordinates of each pixel center; the same step on both axes keeps circles round.
+    x_coordinates = min_corner[0] + (np.arange(width) + 0.5) / OUTPUT_SCALE
+    y_coordinates = (min_corner[1] + (np.arange(height) + 0.5) / OUTPUT_SCALE)[:, None]
+
+    image = np.zeros((height, width, 4), dtype=np.uint8)
+    image[..., 3] = ALPHA
+    image[circle_mask(preds, x_coordinates, y_coordinates), 0] = 255  # red
+    image[circle_mask(refs, x_coordinates, y_coordinates), 2] = 255  # blue
+
+    OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(image).save(OUTPUT_PATH)
 
 
-# Draw refs to the Blue channel (index 2)
-draw_circles(image_data, refs, channel=2)
-
-# Draw preds to the Red channel (index 0)
-draw_circles(image_data, preds, channel=0)
-
-# 5. Save and display
-img = Image.fromarray(image_data, "RGBA")
-img.save("./assets/sample_1.png")
+if __name__ == "__main__":
+    main()
