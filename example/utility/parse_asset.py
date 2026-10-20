@@ -6,7 +6,7 @@ import numpy.typing as npt
 from PIL import Image
 from scipy.ndimage import label
 
-from panoptic_component_quality import SegmentLabels, SegmentMask
+from StarPQ import SegmentLabels, SegmentMask
 
 CHANNEL_THRESHOLD = 127
 
@@ -61,6 +61,15 @@ def load_sample(path: str | Path) -> Sample:
         ground_truth_num_instances=ground_truth_num_instances,
         rendered_image=render_overlay(prediction_mask, ground_truth_mask),
     )
+
+
+def load_mask(path: str | Path) -> SegmentMask:
+    """Opaque pixels of a single-class image with a transparent background."""
+
+    with Image.open(path) as image:
+        alpha: npt.NDArray[np.uint8] = np.asarray(image.convert("RGBA"))[:, :, 3]
+
+    return alpha > CHANNEL_THRESHOLD
 
 
 __all__ = ["Sample", "load_sample"]

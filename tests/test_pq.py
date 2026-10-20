@@ -2,15 +2,15 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 
-from panoptic_component_quality import (
+from StarPQ import (
     CleanComponent,
     GroundTruthMap,
     PQResult,
     PredictionMap,
     SegmentId,
     SplitComponent,
-    evaluate_pcq,
     evaluate_pq,
+    evaluate_StarPQ,
 )
 
 
@@ -60,8 +60,8 @@ def test_iou_above_one_half_matches() -> None:
     assert result.pq == pytest.approx(3 / 4)
 
 
-def test_split_is_not_matched_unlike_pcq() -> None:
-    # PCQ groups both predictions into one split component; PQ sees two pairs with
+def test_split_is_not_matched_unlike_StarPQ() -> None:
+    # StarPQ groups both predictions into one split component; PQ sees two pairs with
     # IoU 2 / 6 and 3 / 6, neither of which is > 0.5
     ground_truth, prediction = [1, 1, 1, 1, 1, 1], [1, 1, 0, 2, 2, 2]
     result = evaluate(ground_truth, prediction)
@@ -69,11 +69,11 @@ def test_split_is_not_matched_unlike_pcq() -> None:
     assert (result.TP, result.FP, result.FN) == (0, 2, 1)
     assert result.pq == 0.0
 
-    pcq = evaluate_pcq(
+    StarPQ = evaluate_StarPQ(
         GroundTruthMap(np.array(ground_truth, dtype=np.int32)),
         PredictionMap(np.array(prediction, dtype=np.int32)),
     )
-    assert pcq.components_by_type(SplitComponent)
+    assert StarPQ.components_by_type(SplitComponent)
 
 
 def test_recognition_quality_halves_both_false_positives_and_negatives() -> None:

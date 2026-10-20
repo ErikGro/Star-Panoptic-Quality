@@ -342,12 +342,13 @@ class OverlapTable:
             dense_indices(self.prediction_ids, predictions),
         )
 
-    def index_union_iou(
+    def index_union_counts(
         self,
         ground_truth_index: npt.NDArray[np.intp],
         prediction_index: npt.NDArray[np.intp],
-    ) -> float:
-        """union_iou for dense indices into this table; the shared numeric core.
+    ) -> tuple[int, int]:
+        """(intersection, union) pixel counts for dense indices into this table; the shared
+        numeric core of every IoU.
 
         Indices must come from this table (via `index_of` or `dense_indices`); it does no
         validation, and a negative index would wrap around to the wrong segment.
@@ -361,6 +362,18 @@ class OverlapTable:
             - intersection
             - void
         )
+        return intersection, union
+
+    def index_union_iou(
+        self,
+        ground_truth_index: npt.NDArray[np.intp],
+        prediction_index: npt.NDArray[np.intp],
+    ) -> float:
+        """union_iou for dense indices into this table, with the same preconditions as
+        `index_union_counts`.
+        """
+
+        intersection, union = self.index_union_counts(ground_truth_index, prediction_index)
         if union == 0:
             return 0.0
         return intersection / union
@@ -438,7 +451,7 @@ class CandidateGraph:
 
     @property
     def path_nodes(self) -> set[NodeId]:
-        """Nodes that are both a center and a leaf: the PCQ invariant violations.
+        """Nodes that are both a center and a leaf: the StarPQ invariant violations.
 
         `remove_paths` empties this set; `build_result` asserts that it is empty.
         """
@@ -506,7 +519,7 @@ class CandidateGraph:
 
 
 @dataclass(frozen=True)
-class PCQResult:
+class StarPQResult:
     overlap_table: OverlapTable = field(compare=False) # lookup table; excluded from result equality
     components: frozenset[Component]
     unmatched_prediction_segments: frozenset[SegmentId]
@@ -517,7 +530,7 @@ class PCQResult:
     ### Metric
 
     @cached_property
-    def pcq(self) -> float:
+    def StarPQ(self) -> float:
         return self.sq * self.rq
 
     @cached_property
@@ -630,7 +643,7 @@ class PCQResult:
 
     # Utility
 
-    def with_lambdas(self, *, lambda_split: float, lambda_merge: float) -> PCQResult:
+    def with_lambdas(self, *, lambda_split: float, lambda_merge: float) -> StarPQResult:
         return replace(self, lambda_split=lambda_split, lambda_merge=lambda_merge)
 
     def __str__(self) -> str:
@@ -648,13 +661,13 @@ class PCQResult:
         )
 
     def __repr__(self) -> str:
-        return f"PCQ = {self.pcq:.3f}  (SQ = {self.sq:.3f}, RQ = {self.rq:.3f}"
+        return f"StarPQ = {self.StarPQ:.3f}  (SQ = {self.sq:.3f}, RQ = {self.rq:.3f}"
 
     def to_json(self) -> dict[str, JSON]:
         return {
             "lambda_merge": self.lambda_merge,
             "lambda_split": self.lambda_split,
-            "pcq": self.pcq,
+            "StarPQ": self.StarPQ,
             "sq": self.sq,
             "rq": self.rq,
             "TP": self.TP,
@@ -674,13 +687,13 @@ class PCQResult:
             "extra_merge_edges": self.extra_merge_edges,
         }
 
-def format_report(result: PCQResult) -> str:
+def format_report(result: StarPQResult) -> str:
     components = sorted(
         result.components, key=lambda component: min(component.ground_truth_segments)
     )
     return "\n\n".join(
         [
-            f"# Metrics: PCQ = SQ x RQ\n{result}",
+            f"# Metrics: StarPQ = SQ x RQ\n{result}",
             "# Components: ground-truth ↔ prediction groups, "
             "sorted by smallest ground-truth label\n"
             + "\n".join(f"{index}. {component}" for index, component in enumerate(components)),
@@ -790,7 +803,7 @@ def remove_paths(overlap_table: OverlapTable, candidate_graph: CandidateGraph) -
 
     Greedy local approximation: each path node is folded into its center, or kept as
     a center of its own, by whichever gives the larger local contribution to
-    PCQ = Σ IoU / (N + ½FP + ½FN).
+    StarPQ = Σ IoU / (N + ½FP + ½FN).
     """
 
     graph = candidate_graph.copy()
@@ -810,7 +823,7 @@ def remove_paths(overlap_table: OverlapTable, candidate_graph: CandidateGraph) -
         other_leaves = graph.leaves_of(center) - {path_node}
 
         # Cross-multiplied so neither ratio has to be divided out. Greedy: comparing
-        # local ratios equals maximising PCQ only when this component is the whole
+        # local ratios equals maximising StarPQ only when this component is the whole
         # image, i.e. the rest of the graph contributes nothing to the global ratio.
         orphaned = sum(1 for leaf in own_leaves if graph.degree_in(leaf) == 0)
 
@@ -870,7 +883,7 @@ def build_result(
     graph: CandidateGraph,
     lambda_merge: float,
     lambda_split: float,
-) -> PCQResult:
+) -> StarPQResult:
     """4. Read components and unmatched segments off a path-free graph."""
 
     # Regression guard, not a runtime risk: every step only removes edges, so degrees
@@ -884,7 +897,7 @@ def build_result(
 
     matched = graph.matched_nodes
 
-    return PCQResult(
+    return StarPQResult(
         overlap_table=overlap_table,
         components=components,
         unmatched_ground_truth_segments=frozenset(
@@ -900,13 +913,13 @@ def build_result(
     )
 
 
-def evaluate_pcq(
+def evaluate_StarPQ(
     ground_truth: GroundTruthMap,
     prediction: PredictionMap,
     lambda_merge: float = 1,
     lambda_split: float = 1,
-) -> PCQResult:
-    """Computes PCQ for a *single class* given two instance label maps, where distinct
+) -> StarPQResult:
+    """Computes StarPQ for a *single class* given two instance label maps, where distinct
     positive integers denote distinct segments.
 
     At the default lambda_merge == lambda_split == 1 every segment is charged exactly
@@ -1060,7 +1073,7 @@ def evaluate_pq(ground_truth: GroundTruthMap, prediction: PredictionMap) -> PQRe
     A ground-truth and a prediction segment match when their IoU is > 0.5. Unmatched
     ground-truth segments are false negatives. Unmatched predictions are false positives,
     unless they lie mostly in the void. The void is discounted from every IoU, exactly as
-    for PCQ.
+    for StarPQ.
     """
 
     overlap_table = OverlapTable.from_labels(
@@ -1089,22 +1102,87 @@ def evaluate_pq(ground_truth: GroundTruthMap, prediction: PredictionMap) -> PQRe
     )
 
 
+### Global IoU: instance-agnostic foreground overlap, on the same overlap table
+
+
+@dataclass(frozen=True)
+class GlobalIoUResult:
+    """Foreground IoU of a single class: the union of all ground-truth segments against the
+    union of all predicted segments, regardless of which segment is which.
+
+    Keeps the pixel counts rather than only the ratio, so the results of several images can
+    be pooled into one dataset-level IoU as Σ intersection / Σ union.
+    """
+
+    intersection: int
+    union: int  # void pixels already discounted
+
+    ### Metric
+
+    @cached_property
+    def iou(self) -> float:
+        """intersection / union; 1 for empty-vs-empty."""
+
+        if self.union == 0:
+            return 1.0
+
+        return self.intersection / self.union
+
+    # Utility
+
+    def __str__(self) -> str:
+        return repr(self)
+
+    def __repr__(self) -> str:
+        return f"IoU = {self.iou:.3f}  (intersection = {self.intersection}, union = {self.union})"
+
+    def to_json(self) -> dict[str, JSON]:
+        return {
+            "iou": self.iou,
+            "intersection": self.intersection,
+            "union": self.union,
+        }
+
+
+def evaluate_global_iou(ground_truth: GroundTruthMap, prediction: PredictionMap) -> GlobalIoUResult:
+    """Computes the global IoU for a *single class* given two instance label maps: every
+    labelled pixel is foreground, and segment ids are ignored.
+
+    The void is discounted from the union, exactly as for PQ and StarPQ, so predictions are
+    never penalised for covering unlabelled pixels.
+    """
+
+    overlap_table = OverlapTable.from_labels(
+        ground_truth.labels, prediction.labels, ground_truth.void
+    )
+    num_ground_truth, num_prediction = overlap_table.counts.shape
+
+    # Every dense index except 0, the background, on both sides.
+    intersection, union = overlap_table.index_union_counts(
+        np.arange(1, num_ground_truth), np.arange(1, num_prediction)
+    )
+
+    return GlobalIoUResult(intersection=intersection, union=union)
+
+
 __all__ = [
     "CandidateGraph",
     "CleanComponent",
     "Component",
     "ComponentType",
+    "GlobalIoUResult",
     "GroundTruthMap",
     "MergeComponent",
     "OverlapTable",
-    "PCQResult",
+    "StarPQResult",
     "PQResult",
     "PredictionMap",
     "SegmentId",
     "SegmentLabels",
     "SegmentMask",
     "SplitComponent",
-    "evaluate_pcq",
+    "evaluate_global_iou",
+    "evaluate_StarPQ",
     "evaluate_pq",
     "format_report",
     "format_candidate_graph"
