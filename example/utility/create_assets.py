@@ -1,4 +1,5 @@
 """Render reference (blue) and predicted (red) circles from a shared scene URL query string."""
+
 import urllib.parse
 from pathlib import Path
 
@@ -11,7 +12,7 @@ SCENE_HEIGHT = 360
 
 PADDING = 12  # scene pixels around the union of all circles
 OUTPUT_SCALE = 1.0  # output pixels per scene pixel
-ALPHA = 255 # round(255 * 0.7)
+ALPHA = 255  # round(255 * 0.7)
 OUTPUT_PATH = Path(__file__).resolve().parent / "assets" / "sample_2.png"
 
 QUERY_SAMPLE_1 = """refs=0.225%2C0.503%2C0.04%3B0.533%2C0.583%2C0.117%3B0.776%2C0.586
@@ -31,7 +32,9 @@ def decode_circles(encoded: str) -> np.ndarray:
     return normalized * np.array([SCENE_WIDTH, SCENE_HEIGHT, SCENE_WIDTH])
 
 
-def circle_mask(circles: np.ndarray, x_coordinates: np.ndarray, y_coordinates: np.ndarray) -> np.ndarray:
+def circle_mask(
+    circles: np.ndarray, x_coordinates: np.ndarray, y_coordinates: np.ndarray
+) -> np.ndarray:
     """True wherever a pixel center lies inside any of the circles."""
     return np.any(
         [(x_coordinates - x) ** 2 + (y_coordinates - y) ** 2 <= r**2 for x, y, r in circles],

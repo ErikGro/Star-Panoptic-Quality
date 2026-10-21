@@ -6,18 +6,18 @@ from .StarPQ import (
     GroundTruthMap,
     MergeComponent,
     OverlapTable,
-    StarPQResult,
     PQResult,
     PredictionMap,
     SegmentId,
     SegmentLabels,
     SegmentMask,
     SplitComponent,
+    StarPQResult,
     evaluate_global_iou,
-    evaluate_StarPQ,
     evaluate_pq,
+    evaluate_StarPQ,
+    format_candidate_graph,
     format_report,
-    format_candidate_graph
 )
 
 __all__ = [
@@ -28,16 +28,16 @@ __all__ = [
     "GroundTruthMap",
     "MergeComponent",
     "OverlapTable",
-    "StarPQResult",
     "PQResult",
     "PredictionMap",
     "SegmentId",
     "SegmentLabels",
     "SegmentMask",
     "SplitComponent",
-    "evaluate_global_iou",
+    "StarPQResult",
     "evaluate_StarPQ",
+    "evaluate_global_iou",
     "evaluate_pq",
+    "format_candidate_graph",
     "format_report",
-    "format_candidate_graph"
 ]

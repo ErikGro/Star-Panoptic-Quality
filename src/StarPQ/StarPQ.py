@@ -2,7 +2,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from itertools import chain, combinations
-from typing import Literal, NewType, TypeAlias, get_args
+from typing import Literal, NewType, get_args
 
 import numpy as np
 import numpy.typing as npt
@@ -22,6 +22,7 @@ SegmentLabels = npt.NDArray[np.int32]  # 0 = background, > 0 = segment id
 type EdgeSet = set[tuple[NodeId, NodeId]]
 
 type JSON = dict[str, JSON] | list[JSON] | str | int | float | bool | None
+
 
 @dataclass(frozen=True, slots=True)
 class PredictionMap:
@@ -479,7 +480,9 @@ class CandidateGraph:
 
 @dataclass(frozen=True)
 class StarPQResult:
-    overlap_table: OverlapTable = field(compare=False) # lookup table; excluded from result equality
+    overlap_table: OverlapTable = field(
+        compare=False
+    )  # lookup table; excluded from result equality
     components: frozenset[Component]
     unmatched_prediction_segments: frozenset[SegmentId]
     unmatched_ground_truth_segments: frozenset[SegmentId]
@@ -646,6 +649,7 @@ class StarPQResult:
             "extra_merge_edges": self.extra_merge_edges,
         }
 
+
 def format_report(result: StarPQResult) -> str:
     components = sorted(
         result.components, key=lambda component: min(component.ground_truth_segments)
@@ -662,6 +666,7 @@ def format_report(result: StarPQResult) -> str:
         ]
     )
 
+
 def format_candidate_graph(overlap_table: OverlapTable, graph: CandidateGraph) -> str:
     """One `leaf -> center` line per edge, in original labels. Ground-truth leaves first."""
 
@@ -669,6 +674,7 @@ def format_candidate_graph(overlap_table: OverlapTable, graph: CandidateGraph) -
         f"{overlap_table.name_of(leaf)} -> {overlap_table.name_of(center)}"
         for leaf, center in sorted(graph.outgoing.items())
     )
+
 
 ### Pipeline: steps that span both the overlap table and the graph
 
@@ -1208,16 +1214,16 @@ __all__ = [
     "GroundTruthMap",
     "MergeComponent",
     "OverlapTable",
-    "StarPQResult",
     "PQResult",
     "PredictionMap",
     "SegmentId",
     "SegmentLabels",
     "SegmentMask",
     "SplitComponent",
-    "evaluate_global_iou",
+    "StarPQResult",
     "evaluate_StarPQ",
+    "evaluate_global_iou",
     "evaluate_pq",
+    "format_candidate_graph",
     "format_report",
-    "format_candidate_graph"
 ]
