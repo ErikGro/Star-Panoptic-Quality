@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from panoptic_component_quality import (
+from StarPQ import (
     CleanComponent,
     GroundTruthMap,
     MergeComponent,
@@ -9,12 +9,12 @@ from panoptic_component_quality import (
     PredictionMap,
     SegmentId,
     SplitComponent,
-    evaluate_pcq,
+    evaluate_StarPQ,
 )
 
 
 def evaluate(ground_truth: list[int], prediction: list[int], void: list[bool] | None = None):
-    return evaluate_pcq(
+    return evaluate_StarPQ(
         GroundTruthMap(
             np.array(ground_truth, dtype=np.int32),
             void=None if void is None else np.array(void, dtype=np.bool_),
@@ -27,14 +27,14 @@ def test_clean_one_to_one_is_perfect() -> None:
     result = evaluate([0, 1, 1, 0], [0, 1, 1, 0])
 
     assert result.component_counts == {"clean": 1, "merge": 0, "split": 0}
-    assert result.pcq == 1.0
+    assert result.StarPQ == 1.0
 
 
 def test_clean_one_to_one_different_numbers() -> None:
     result = evaluate([1, 1, 2, 2], [7, 7, 9, 9])
 
     assert result.component_counts == {"clean": 2, "merge": 0, "split": 0}
-    assert result.pcq == 1.0
+    assert result.StarPQ == 1.0
 
 
 def test_split_is_one_component_over_the_union_of_its_leaves() -> None:
@@ -67,7 +67,7 @@ def test_non_contiguous_labels_do_not_create_phantom_segments() -> None:
     assert result.component_counts == {"clean": 2, "merge": 0, "split": 0}
     assert not result.unmatched_ground_truth_segments
     assert not result.unmatched_prediction_segments
-    assert result.pcq == 1.0
+    assert result.StarPQ == 1.0
 
 
 def test_empty_against_empty_is_perfect() -> None:
@@ -75,7 +75,7 @@ def test_empty_against_empty_is_perfect() -> None:
 
     assert result.sq == 1.0
     assert result.rq == 1.0
-    assert result.pcq == 1.0
+    assert result.StarPQ == 1.0
 
 
 def test_only_false_positives_scores_zero() -> None:
@@ -85,7 +85,7 @@ def test_only_false_positives_scores_zero() -> None:
     assert result.num_unmatched_prediction_segments == 1
     assert result.sq == 0.0
     assert result.rq == 0.0
-    assert result.pcq == 0.0
+    assert result.StarPQ == 0.0
 
 
 def test_recognition_quality_halves_both_false_positives_and_negatives() -> None:
@@ -125,7 +125,7 @@ def test_negative_labels_are_rejected() -> None:
 
 def test_mismatched_shapes_are_rejected() -> None:
     with pytest.raises(ValueError):
-        evaluate_pcq(
+        evaluate_StarPQ(
             GroundTruthMap(np.zeros(2, dtype=np.int32)),
             PredictionMap(np.zeros(3, dtype=np.int32)),
         )
@@ -140,7 +140,7 @@ def test_void_is_discounted_from_the_iou() -> None:
     assert result.component_counts == {"clean": 1, "merge": 0, "split": 0}
     assert result.sq == pytest.approx(3 / 4)
     assert result.rq == 1.0
-    assert result.pcq == pytest.approx(3 / 4)
+    assert result.StarPQ == pytest.approx(3 / 4)
 
 
 def test_unmatched_prediction_mostly_in_void_is_suppressed() -> None:
@@ -152,7 +152,7 @@ def test_unmatched_prediction_mostly_in_void_is_suppressed() -> None:
     assert not result.unmatched_prediction_segments
     assert result.sq == 1.0
     assert result.rq == 1.0
-    assert result.pcq == 1.0
+    assert result.StarPQ == 1.0
 
 
 def test_prediction_only_partly_in_void_still_counts_as_false_positive() -> None:
@@ -164,19 +164,19 @@ def test_prediction_only_partly_in_void_still_counts_as_false_positive() -> None
     assert result.unmatched_prediction_segments == frozenset({1})
     assert result.sq == 0.0
     assert result.rq == 0.0
-    assert result.pcq == 0.0
+    assert result.StarPQ == 0.0
 
 
 def test_void_outside_the_prediction_has_no_effect() -> None:
     result = evaluate([0, 1, 1, 0], [0, 1, 1, 0], [True, False, False, True])
 
     assert result.component_counts == {"clean": 1, "merge": 0, "split": 0}
-    assert result.pcq == 1.0
+    assert result.StarPQ == 1.0
 
 
 def test_void_shape_mismatch_is_rejected() -> None:
     with pytest.raises(ValueError):
-        evaluate_pcq(
+        evaluate_StarPQ(
             GroundTruthMap(np.zeros(2, dtype=np.int32), void=np.ones(3, dtype=np.bool_)),
             PredictionMap(np.zeros(2, dtype=np.int32)),
         )
@@ -195,14 +195,14 @@ def test_sparse_labels_are_handled_without_a_dense_table() -> None:
     assert result.components == frozenset(
         {CleanComponent(SegmentId(1_000_000), SegmentId(1_000_000))}
     )
-    assert result.pcq == 1.0
+    assert result.StarPQ == 1.0
 
 
 def test_results_report_original_ids_per_side() -> None:
     result = evaluate([7, 7, 0], [42, 42, 0])
 
     assert result.components == frozenset({CleanComponent(SegmentId(7), SegmentId(42))})
-    assert result.pcq == 1.0
+    assert result.StarPQ == 1.0
 
 
 def test_union_iou_rejects_an_unknown_segment_id() -> None:

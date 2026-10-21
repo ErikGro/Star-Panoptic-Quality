@@ -1,4 +1,4 @@
-# Panoptic Component Quality (PCQ) - Officical Implementation
+# Star Panoptic Quality (StarPQ) - Official Implementation
 
 ## Getting started
 
@@ -22,9 +22,9 @@ uv run pytest              # tests
 - [ ] Add threshold filtering
 - [ ] Add handling of void label
 - [ ] Add Notebook illustrating algorithm visually
-- [x] We need to be able to compute/query Semantic Quality scores from PCQ Result
+- [x] We need to be able to compute/query Semantic Quality scores from StarPQ result
 - [x] Add 1D integration tests
 - [ ] Add usage example to README
 - [ ] Add wrapper code to support COCO formatted panoptic segmentation maps
-- [ ] Create performance tests for computing pcq on set of segmentation maps
-- [ ] Add plot module which takes an array of PCQResult objects and plots e.g. distributions
+- [ ] Create performance tests for computing StarPQ on set of segmentation maps
+- [ ] Add plot module which takes an array of StarPQResult objects and plots e.g. distributions
