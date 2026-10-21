@@ -856,8 +856,8 @@ def select_star_forest(
     """2. Select, exactly, the star forest with the largest sum of component IoUs.
 
     A star forest is a subset of the candidate edges in which no node is both a center
-    and a leaf. The objective does not depend on either lambda: it is the PCQ
-    numerator, and equals PCQ up to a constant factor at lambda_merge == lambda_split
+    and a leaf. The objective does not depend on either lambda: it is the StarPQ
+    numerator, and equals StarPQ up to a constant factor at lambda_merge == lambda_split
     == 1, where the RQ denominator does not depend on the assignment (except for
     mostly-void predictions, which are charged only when matched).
 
@@ -870,7 +870,7 @@ def select_star_forest(
 
     Among forests with exactly equal IoU sums (up to floating-point rounding), which one
     is returned follows node order, so the components can then depend on the labels;
-    PCQ at lambda == 1 cannot.
+    StarPQ at lambda == 1 cannot.
     """
 
     single_roots = [
@@ -969,7 +969,7 @@ def evaluate_StarPQ(
 
     The components do not depend on either lambda: they maximise the summed IoU, and
     the lambdas only decide how their surplus segments are charged. So
-    `PCQResult.with_lambdas` rescores the same components without recomputing them.
+    `StarPQResult.with_lambdas` rescores the same components without recomputing them.
 
     A ground-truth void mask is discounted from every IoU, so predictions are never
     penalised for covering unlabelled pixels, and an unmatched prediction lying mostly
