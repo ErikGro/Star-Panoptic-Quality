@@ -13,7 +13,7 @@ from PIL import Image
 
 from StarPQ import SegmentMask
 
-from .create_assets import ALPHA, QUERY_SAMPLE_2
+from .create_assets import ALPHA
 from .shift_sequence import ASSETS_DIR, ShiftScene
 
 FRAME_DURATION_MS = 30
@@ -59,7 +59,6 @@ def write_sequence(scene: ShiftScene, output_dir: Path) -> None:
 
 def main() -> None:
     write_sequence(ShiftScene.from_images(), ASSETS_DIR / "image_shift")
-    write_sequence(ShiftScene.from_query(QUERY_SAMPLE_2), ASSETS_DIR / "sample_2_shift")
 
 
 if __name__ == "__main__":

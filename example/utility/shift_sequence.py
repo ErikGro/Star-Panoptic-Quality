@@ -1,7 +1,7 @@
 """Slide the predictions of a scene down onto its references and score every step.
 
-A scene comes from a scene URL query string of circles or from a reference and a prediction
-image. Frames are rendered in memory, so the offset range and the step can be chosen freely.
+A scene comes from a reference and a prediction image. 
+Frames are rendered in memory, so the offset range and the step can be chosen freely.
 create_shift_sequence writes the same frames as PNGs and a GIF.
 """
 
@@ -27,19 +27,12 @@ from StarPQ import (
     evaluate_StarPQ,
 )
 
-from .create_assets import OUTPUT_SCALE, PADDING, QUERY_SAMPLE_2, circle_mask, decode_circles
+from .create_assets import OUTPUT_SCALE, PADDING, decode_circles
 from .parse_asset import label_instances, load_mask, render_overlay
 
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 REFERENCE_IMAGE = ASSETS_DIR / "shift_reference.png"
 PREDICTION_IMAGE = ASSETS_DIR / "shift_prediction.png"
-
-
-def decode_scene(query: str) -> tuple[np.ndarray, np.ndarray]:
-    """(refs, preds) of a shared scene URL query string, in scene pixels."""
-
-    parsed = urllib.parse.parse_qs(query)
-    return decode_circles(parsed["refs"][0]), decode_circles(parsed["preds"][0])
 
 
 def shifted(circles: np.ndarray, offset: int) -> np.ndarray:
@@ -83,28 +76,6 @@ class ShiftScene:
     ground_truth_mask: SegmentMask
     annotated_prediction_mask: SegmentMask  # the predictions at offset 0
     max_offset: int
-
-    @classmethod
-    def from_query(cls, query: str = QUERY_SAMPLE_2, max_offset: int | None = None) -> ShiftScene:
-        """`max_offset` defaults to the smallest shift at which nothing overlaps.
-
-        Offsets count canvas pixels. They equal scene pixels because OUTPUT_SCALE is 1.
-        """
-
-        refs, preds = decode_scene(query)
-        if max_offset is None:
-            max_offset = start_offset(refs, preds)
-        if max_offset < 0:
-            raise ValueError(f"max_offset must be non-negative, got {max_offset}")
-
-        x_coordinates, y_coordinates = canvas_coordinates(
-            np.vstack((refs, preds, shifted(preds, max_offset)))
-        )
-        return cls(
-            circle_mask(refs, x_coordinates, y_coordinates),
-            circle_mask(preds, x_coordinates, y_coordinates),
-            max_offset,
-        )
 
     @classmethod
     def from_images(
@@ -201,18 +172,6 @@ def score_scene(scene: ShiftScene, step: int = 1) -> ShiftSequence:
 
     offsets = range(0, scene.max_offset + 1, step)
     return ShiftSequence.score(offsets, (scene.label_maps(offset) for offset in offsets))
-
-
-@cache
-def evaluate_shift_sequence(
-    query: str = QUERY_SAMPLE_2, max_offset: int | None = None, step: int = 1
-) -> ShiftSequence:
-    """score_scene for the circle scene of `query`.
-
-    Cached, so redrawing a plot with other settings does not score the frames again.
-    """
-
-    return score_scene(ShiftScene.from_query(query, max_offset), step)
 
 
 @cache
