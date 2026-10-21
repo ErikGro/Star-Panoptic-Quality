@@ -9,7 +9,7 @@ from typing import Literal
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from .shift_sequence import ShiftSequence
+from utility.sequence import ShiftSequence
 
 type LambdaConfig = tuple[float, float]  # (lambda_split, lambda_merge)
 

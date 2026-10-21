@@ -1,33 +1,19 @@
-"""Animate the shift scenes: predictions slide down 1 pixel per frame from a non-overlapping start.
+"""Animate the shift scene: predictions slide down 1 pixel per frame from a non-overlapping start.
 
-The image scene starts one full image height up and goes to assets/image_shift. The circle scene
-of QUERY_SAMPLE_2 goes to assets/sample_2_shift.
+The image scene starts one full image height up and goes to assets/image_shift.
 
-Run from example/: python -m utility.create_shift_sequence
+Run from the repo root: uv run example/utility/scripts/render_frames.py
 """
 
 from pathlib import Path
 
-import numpy as np
 from PIL import Image
 
-from StarPQ import SegmentMask
-
-from .create_assets import ALPHA
-from .shift_sequence import ASSETS_DIR, ShiftScene
+from utility.samples import encode_masks
+from utility.sequence import ASSETS_DIR, ShiftScene
 
 FRAME_DURATION_MS = 30
 FINAL_HOLD_MS = 1500  # keep the original layout on screen before the GIF loops
-
-
-def render_frame(ground_truth: SegmentMask, prediction: SegmentMask) -> np.ndarray:
-    """RGBA image in the style of create_assets: red preds, blue refs, uniform alpha."""
-
-    image = np.zeros((*ground_truth.shape, 4), dtype=np.uint8)
-    image[..., 3] = ALPHA
-    image[prediction, 0] = 255  # red
-    image[ground_truth, 2] = 255  # blue
-    return image
 
 
 def write_sequence(scene: ShiftScene, output_dir: Path) -> None:
@@ -42,7 +28,7 @@ def write_sequence(scene: ShiftScene, output_dir: Path) -> None:
     white = Image.new("RGBA", (width, height), "white")
     gif_frames = []
     for index, offset in enumerate(range(scene.max_offset, -1, -1)):
-        pixels = render_frame(scene.ground_truth_mask, scene.prediction_mask(offset))
+        pixels = encode_masks(scene.prediction_mask(offset), scene.ground_truth_mask)
         frame = Image.fromarray(pixels)
         frame.save(output_dir / f"frame_{index:03d}.png")
         gif_frames.append(Image.alpha_composite(white, frame).convert("RGB"))

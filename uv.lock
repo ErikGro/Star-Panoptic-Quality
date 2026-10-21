@@ -1,6 +1,12 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.14"
+
+[manifest]
+members = [
+    "starpq",
+    "starpq-examples",
+]
 
 [[package]]
 name = "appnope"
@@ -942,6 +948,7 @@ dev = [
     { name = "pytest" },
     { name = "ruff" },
     { name = "scipy" },
+    { name = "starpq-examples" },
 ]
 example = [
     { name = "ipykernel" },
@@ -949,6 +956,7 @@ example = [
     { name = "matplotlib" },
     { name = "pillow" },
     { name = "scipy" },
+    { name = "starpq-examples" },
 ]
 
 [package.metadata]
@@ -964,6 +972,7 @@ dev = [
     { name = "pytest", specifier = "==9.1.1" },
     { name = "ruff", specifier = "==0.16.8" },
     { name = "scipy", specifier = "==1.18.1" },
+    { name = "starpq-examples", editable = "example" },
 ]
 example = [
     { name = "ipykernel", specifier = "==7.4.0" },
@@ -971,7 +980,19 @@ example = [
     { name = "matplotlib", specifier = "==3.11.2" },
     { name = "pillow", specifier = "==12.3.0" },
     { name = "scipy", specifier = "==1.18.1" },
+    { name = "starpq-examples", editable = "example" },
 ]
+
+[[package]]
+name = "starpq-examples"
+version = "0.1.0"
+source = { editable = "example" }
+dependencies = [
+    { name = "starpq" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "starpq", editable = "." }]
 
 [[package]]
 name = "tornado"

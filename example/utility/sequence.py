@@ -1,12 +1,10 @@
 """Slide the predictions of a scene down onto its references and score every step.
 
-A scene comes from a reference and a prediction image. 
+A scene comes from a reference and a prediction image.
 Frames are rendered in memory, so the offset range and the step can be chosen freely.
-create_shift_sequence writes the same frames as PNGs and a GIF.
+render_frames writes the same frames as PNGs and a GIF.
 """
 
-import math
-import urllib.parse
 from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import cache, cached_property
@@ -26,44 +24,11 @@ from StarPQ import (
     evaluate_pq,
     evaluate_StarPQ,
 )
-
-from .create_assets import OUTPUT_SCALE, PADDING, decode_circles
-from .parse_asset import label_instances, load_mask, render_overlay
+from utility.samples import label_instances, load_mask, render_overlay
 
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 REFERENCE_IMAGE = ASSETS_DIR / "shift_reference.png"
 PREDICTION_IMAGE = ASSETS_DIR / "shift_prediction.png"
-
-
-def shifted(circles: np.ndarray, offset: int) -> np.ndarray:
-    """`circles` moved `offset` scene pixels up."""
-
-    return circles - [0, offset, 0]
-
-
-def start_offset(refs: np.ndarray, preds: np.ndarray) -> int:
-    """Smallest upward shift in scene pixels that lifts every pred clear of every ref."""
-
-    dx = preds[:, None, 0] - refs[None, :, 0]
-    dy = preds[:, None, 1] - refs[None, :, 1]
-    radius_sum = preds[:, None, 2] + refs[None, :, 2]
-    # Only horizontally overlapping pairs can touch. They need a vertical gap of sqrt(s² - dx²).
-    overlapping = np.abs(dx) < radius_sum
-    needed = dy[overlapping] + np.sqrt(radius_sum[overlapping] ** 2 - dx[overlapping] ** 2)
-    return math.ceil(needed.max(initial=0))
-
-
-def canvas_coordinates(circles: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Scene coordinates of the pixel centers of a canvas that fits every circle plus PADDING."""
-
-    min_corner = (circles[:, :2] - circles[:, 2:]).min(axis=0) - PADDING
-    max_corner = (circles[:, :2] + circles[:, 2:]).max(axis=0) + PADDING
-    width, height = np.ceil((max_corner - min_corner) * OUTPUT_SCALE).astype(int)
-
-    # The same step on both axes keeps circles round.
-    x_coordinates = min_corner[0] + (np.arange(width) + 0.5) / OUTPUT_SCALE
-    y_coordinates = (min_corner[1] + (np.arange(height) + 0.5) / OUTPUT_SCALE)[:, None]
-    return x_coordinates, y_coordinates
 
 
 @dataclass(frozen=True, eq=False)

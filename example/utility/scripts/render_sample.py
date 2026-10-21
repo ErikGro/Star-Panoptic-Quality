@@ -1,4 +1,7 @@
-"""Render reference (blue) and predicted (red) circles from a shared scene URL query string."""
+"""Render reference (blue) and predicted (red) circles from a shared scene URL query string.
+
+Run from the repo root: uv run example/utility/scripts/render_sample.py
+"""
 
 import urllib.parse
 from pathlib import Path
@@ -6,14 +9,15 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from utility.samples import encode_masks
+
 # Must match scene.ts: encodeCircles normalizes x by width, y by height, and r by width.
 SCENE_WIDTH = 600
 SCENE_HEIGHT = 360
 
 PADDING = 12  # scene pixels around the union of all circles
 OUTPUT_SCALE = 1.0  # output pixels per scene pixel
-ALPHA = 255  # round(255 * 0.7)
-OUTPUT_PATH = Path(__file__).resolve().parent / "assets" / "sample_1.png"
+OUTPUT_PATH = Path(__file__).resolve().parent.parent / "assets" / "sample_1.png"
 
 QUERY_SAMPLE_1 = """refs=0.225%2C0.503%2C0.04%3B0.533%2C0.583%2C0.117%3B0.776%2C0.586
 %2C0.111%3B0.312%2C0.63%2C0.071&preds=0.279%2C0.581%2C0.118%3B0.512%2C0.583
@@ -50,10 +54,10 @@ def main() -> None:
     x_coordinates = min_corner[0] + (np.arange(width) + 0.5) / OUTPUT_SCALE
     y_coordinates = (min_corner[1] + (np.arange(height) + 0.5) / OUTPUT_SCALE)[:, None]
 
-    image = np.zeros((height, width, 4), dtype=np.uint8)
-    image[..., 3] = ALPHA
-    image[circle_mask(preds, x_coordinates, y_coordinates), 0] = 255  # red
-    image[circle_mask(refs, x_coordinates, y_coordinates), 2] = 255  # blue
+    image = encode_masks(
+        circle_mask(preds, x_coordinates, y_coordinates),
+        circle_mask(refs, x_coordinates, y_coordinates),
+    )
 
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(image).save(OUTPUT_PATH)

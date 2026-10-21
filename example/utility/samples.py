@@ -9,6 +9,7 @@ from scipy.ndimage import label
 from StarPQ import SegmentLabels, SegmentMask
 
 CHANNEL_THRESHOLD = 127
+ALPHA = 255  # fully opaque
 
 PREDICTION_COLOR = np.array([237, 188, 79], dtype=np.uint8)
 GROUND_TRUTH_COLOR = np.array([77, 156, 200], dtype=np.uint8)
@@ -61,6 +62,20 @@ def load_sample(path: str | Path) -> Sample:
         ground_truth_num_instances=ground_truth_num_instances,
         rendered_image=render_overlay(prediction_mask, ground_truth_mask),
     )
+
+
+def encode_masks(
+    prediction_mask: SegmentMask, ground_truth_mask: SegmentMask, alpha: int = ALPHA
+) -> npt.NDArray[np.uint8]:
+    """RGBA image in the channel format load_sample/load_mask read back: red = predictions,
+    blue = ground truth, uniform alpha.
+    """
+
+    image = np.zeros((*prediction_mask.shape, 4), dtype=np.uint8)
+    image[..., 3] = alpha
+    image[prediction_mask, 0] = 255
+    image[ground_truth_mask, 2] = 255
+    return image
 
 
 def load_mask(path: str | Path) -> SegmentMask:

@@ -21,8 +21,15 @@ module-name = "StarPQ"
 [tool.uv]
 add-bounds = "exact"
 
+[tool.uv.workspace]
+members = ["example"]
+
+[tool.uv.sources]
+starpq-examples = { workspace = true }
+
 [dependency-groups]
 example = [
+    "starpq-examples",
     "pillow==12.3.0",
     "scipy==1.18.1",
     "ipykernel==7.4.0",
@@ -39,7 +46,7 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py314"
-src = ["src", "tests"]
+src = ["src", "tests", "example"]
 
 [tool.ruff.lint]
 # Enable Pyflakes (F), pycodestyle (E, W), isort (I), and pyupgrade (UP)
