@@ -1,4 +1,4 @@
-"""Slide the predictions of a scene down onto its references and score every step.
+"""Slide the predictions of a scene from the left onto its references and score every step.
 
 A scene comes from a reference and a prediction image.
 Frames are rendered in memory, so the offset range and the step can be chosen freely.
@@ -33,7 +33,7 @@ PREDICTION_IMAGE = ASSETS_DIR / "shift_prediction.png"
 
 @dataclass(frozen=True, eq=False)
 class ShiftScene:
-    """Reference and prediction masks on one canvas, with the predictions `offset` px above
+    """Reference and prediction masks on one canvas, with the predictions `offset` px left of
     their annotated position. The canvas fits the predictions at every offset up to
     `max_offset`.
     """
@@ -50,7 +50,7 @@ class ShiftScene:
         max_offset: int | None = None,
     ) -> ShiftScene:
         """The opaque pixels of each image. The images coincide at offset 0, and `max_offset`
-        defaults to the image height.
+        defaults to the image width.
         """
 
         reference, prediction = load_mask(reference_path), load_mask(prediction_path)
@@ -58,13 +58,15 @@ class ShiftScene:
             raise ValueError(f"images differ in size: {reference.shape} and {prediction.shape}")
         height, width = reference.shape
         if max_offset is None:
-            max_offset = height
+            max_offset = width
         if max_offset < 0:
             raise ValueError(f"max_offset must be non-negative, got {max_offset}")
 
-        # Empty rows above both images, so the predictions can start max_offset px higher.
-        headroom = np.zeros((max_offset, width), dtype=bool)
-        return cls(np.vstack((headroom, reference)), np.vstack((headroom, prediction)), max_offset)
+        # Empty columns left of both images, so the predictions fit at every offset.
+        left_margin = np.zeros((height, max_offset), dtype=bool)
+        return cls(
+            np.hstack((left_margin, reference)), np.hstack((left_margin, prediction)), max_offset
+        )
 
     @cached_property
     def ground_truth_map(self) -> GroundTruthMap:
@@ -74,9 +76,10 @@ class ShiftScene:
     def prediction_mask(self, offset: int) -> SegmentMask:
         if not 0 <= offset <= self.max_offset:
             raise ValueError(f"offset {offset} is outside 0 to {self.max_offset}")
-        # The top max_offset rows of the annotated mask are empty, so no row is cut off.
+        # The left max_offset columns of the annotated mask are empty, so no column is cut off.
         mask = np.zeros_like(self.annotated_prediction_mask)
-        mask[: len(mask) - offset] = self.annotated_prediction_mask[offset:]
+        width = mask.shape[1]
+        mask[:, : width - offset] = self.annotated_prediction_mask[:, offset:]
         return mask
 
     def label_maps(self, offset: int) -> tuple[GroundTruthMap, PredictionMap]:

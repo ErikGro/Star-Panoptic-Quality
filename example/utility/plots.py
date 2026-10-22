@@ -17,8 +17,8 @@ type LambdaConfig = tuple[float, float]  # (lambda_split, lambda_merge)
 # keeps that color when other series are hidden.
 LAMBDA_COLORS: dict[LambdaConfig, str] = {
     (0, 0): "#2a78d6",
-    (0, 1): "#eb6834",
-    (1, 0): "#1baf7a",
+    (0, 1): "#1baf7a", # eb6834
+    (1, 0): "#1baf7a", # 1baf7a
     (1, 1): "#eda100",
 }
 PQ_COLOR = "#e87ba4"
@@ -149,13 +149,12 @@ def plot_shift_sequence(sequence: ShiftSequence, config: PlotConfig | None = Non
             result.with_lambdas(lambda_split=lambda_split, lambda_merge=lambda_merge).StarPQ
             for result in sequence.StarPQ_results
         ]
-        # Dashed on top: the curves coincide wherever a frame has no merge component.
         plot_curve(
             axes,
             offsets,
             StarPQ,
             color=color,
-            linestyle="dashed",
+            linestyle="-",
             zorder=3 if lambda_merge else 2,
             label=f"StarPQ, λ_split = {lambda_split:g}, λ_merge = {lambda_merge:g}",
             value_side=value_side,
@@ -168,7 +167,7 @@ def plot_shift_sequence(sequence: ShiftSequence, config: PlotConfig | None = Non
             offsets,
             pq,
             color=PQ_COLOR,
-            linestyle="-",
+            linestyle="dashed",
             zorder=2,
             label="PQ",
             value_side=value_side,
@@ -194,7 +193,7 @@ def plot_shift_sequence(sequence: ShiftSequence, config: PlotConfig | None = Non
     x_limits = (0, max(x_max, 1))
     axes.set_xlim(x_limits[::-1] if config.reverse_x else x_limits)
     axes.set_ylim(config.y_limits)
-    axes.set_xlabel("Vertical prediction offset (px)", color=SECONDARY_INK)
+    axes.set_xlabel("Horizontal prediction offset (px)", color=SECONDARY_INK)
     axes.set_ylabel("Score", color=SECONDARY_INK)
 
     axes.grid(color=GRIDLINE, linewidth=0.75)

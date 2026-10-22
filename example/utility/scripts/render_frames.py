@@ -1,6 +1,6 @@
-"""Animate the shift scene: predictions slide down 1 pixel per frame from a non-overlapping start.
+"""Animate the shift scene: predictions slide right 1 pixel per frame from a non-overlapping start.
 
-The image scene starts one full image height up and goes to assets/image_shift.
+The image scene starts one full image width to the left and goes to assets/image_shift.
 
 Run from the repo root: uv run example/utility/scripts/render_frames.py
 """
