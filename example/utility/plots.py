@@ -1,5 +1,5 @@
-"""Plot StarPQ for several lambda configs, PQ and the global IoU over the offsets of a
-ShiftSequence.
+"""Plot StarPQ for several lambda configs, PQ and the global IoU, or the RQ of StarPQ and PQ
+and StarPQ's SQ, over the offsets of a ShiftSequence.
 """
 
 from collections.abc import Sequence
@@ -8,8 +8,14 @@ from typing import Literal
 
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
+from matplotlib.ticker import AutoLocator
+import matplotlib
 
 from utility.sequence import ShiftSequence
+
+font = {'family' : 'Times New Roman'}
+
+matplotlib.rc('font', **font)
 
 type LambdaConfig = tuple[float, float]  # (lambda_split, lambda_merge)
 
@@ -35,6 +41,8 @@ BASELINE = "#c3c2b7"
 # Every categorical slot is taken, so the instance-agnostic baseline is a neutral dotted
 # reference line rather than a ninth hue.
 IOU_COLOR = SECONDARY_INK
+# SQ is the same for every lambda config, so it takes a neutral color rather than a lambda's.
+SQ_COLOR = INK
 
 
 @dataclass(frozen=True)
@@ -126,6 +134,7 @@ def plot_shift_sequence(sequence: ShiftSequence, config: PlotConfig | None = Non
     offsets = list(sequence.offsets)
 
     figure = Figure(figsize=config.figure_size, dpi=config.dpi, facecolor=SURFACE)
+    # figure.set_facecolor("#e8eef6")
     axes = figure.add_subplot(facecolor=SURFACE)
 
     if config.show_iou:
@@ -188,17 +197,105 @@ def plot_shift_sequence(sequence: ShiftSequence, config: PlotConfig | None = Non
     #     color=INK,
     # )
 
+    style_axes(axes, offsets, config, zero_side, far_side, legend=bool(metrics))
+    return figure
+
+
+def plot_rq_and_sq(sequence: ShiftSequence, config: PlotConfig | None = None) -> Figure:
+    """StarPQ's RQ for each lambda config, PQ's RQ and StarPQ's SQ over the offset of the
+    predictions. SQ is drawn once, as the lambdas only charge surplus segments in RQ.
+    show_StarPQ and show_iou have no effect here.
+    """
+
+    config = config or PlotConfig()
+    zero_side, far_side = ("right", "left") if config.reverse_x else ("left", "right")
+    value_side = zero_side if config.value_labels else None
+    offsets = list(sequence.offsets)
+
+    figure = Figure(figsize=config.figure_size, dpi=config.dpi, facecolor=SURFACE)
+    axes = figure.add_subplot(facecolor=SURFACE)
+
+    for (lambda_split, lambda_merge), color in zip(
+        config.lambda_configs, lambda_colors(config.lambda_configs), strict=True
+    ):
+        rq = [
+            result.with_lambdas(lambda_split=lambda_split, lambda_merge=lambda_merge).rq
+            for result in sequence.StarPQ_results
+        ]
+        plot_curve(
+            axes,
+            offsets,
+            rq,
+            color=color,
+            linestyle="-",
+            zorder=3 if lambda_merge else 2,
+            label=f"RQ, λ_split = {lambda_split:g}, λ_merge = {lambda_merge:g}",
+            value_side=value_side,
+        )
+
+    sq = [result.sq for result in sequence.StarPQ_results]
+    plot_curve(
+        axes,
+        offsets,
+        sq,
+        color=SQ_COLOR,
+        linestyle=":",
+        zorder=2,
+        label="SQ (any λ)",
+        value_side=value_side,
+    )
+
+
+    if config.show_pq:
+        pq_rq = [result.rq for result in sequence.pq_results]
+        plot_curve(
+            axes,
+            offsets,
+            pq_rq,
+            color=PQ_COLOR,
+            linestyle="dashed",
+            zorder=2,
+            label="RQ of PQ",
+            value_side=value_side,
+        )
+
+    style_axes(axes, offsets, config, zero_side, far_side, legend=True)
+    return figure
+
+
+def style_axes(
+    axes: Axes,
+    offsets: list[int],
+    config: PlotConfig,
+    zero_side: Literal["left", "right"],
+    far_side: Literal["left", "right"],
+    *,
+    legend: bool,
+) -> None:
+    """Offsets on the x-axis, scores on a y-axis at the far end from offset 0."""
+
     x_max = offsets[-1] if config.max_offset is None else min(config.max_offset, offsets[-1])
     # max(..., 1) keeps the limits apart when the only frame is offset 0.
-    x_limits = (0, max(x_max, 1))
+    x_limit = max(x_max, 1)
+    x_limits = (0, x_limit)
     axes.set_xlim(x_limits[::-1] if config.reverse_x else x_limits)
+    if config.reverse_x:
+        # Offset 0 stays on the right, but the labels count the pixels moved from the left
+        # edge, so they ascend from left to right. Ticks outside the limits would widen them.
+        pixels_moved = [
+            value for value in AutoLocator().tick_values(0, x_limit) if 0 <= value <= x_limit
+        ]
+        axes.set_xticks(
+            [x_limit - value for value in pixels_moved],
+            [f"{value:g}" for value in pixels_moved],
+        )
     axes.set_ylim(config.y_limits)
-    axes.set_xlabel("Horizontal prediction offset (px)", color=SECONDARY_INK)
-    axes.set_ylabel("Score", color=SECONDARY_INK)
+    axes.set_xlabel("Horizontal shift Δx (px)", color=SECONDARY_INK, fontsize=14)
+    axes.set_ylabel("Score", color=SECONDARY_INK, fontsize=14)
 
     axes.grid(color=GRIDLINE, linewidth=0.75)
     axes.set_axisbelow(True)
-    axes.tick_params(colors=MUTED_INK, labelcolor=SECONDARY_INK, labelsize=8)
+    axes.tick_params(colors=MUTED_INK, labelcolor=SECONDARY_INK, labelsize=14)
     axes.yaxis.set_ticks_position(far_side)
     axes.yaxis.set_label_position(far_side)
     for side in ("top", zero_side):
@@ -206,9 +303,7 @@ def plot_shift_sequence(sequence: ShiftSequence, config: PlotConfig | None = Non
     for side in ("bottom", far_side):
         axes.spines[side].set_color(BASELINE)
 
-    if metrics:
-        legend = axes.legend(loc=f"upper {far_side}", frameon=False, fontsize=10)
-        for text in legend.get_texts():
+    if legend:
+        axes_legend = axes.legend(loc=f"upper {far_side}", frameon=False, fontsize=14)
+        for text in axes_legend.get_texts():
             text.set_color(SECONDARY_INK)
-
-    return figure

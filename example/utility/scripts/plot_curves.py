@@ -1,4 +1,5 @@
-"""Plot StarPQ per lambda config and PQ over the offsets of the image_shift PNG frames.
+"""Plot StarPQ per lambda config and PQ over the offsets of the image_shift PNG frames, and in
+a second figure StarPQ's RQ and SQ with both lambdas at 0 and at 1, next to PQ's RQ.
 
 Run from the repo root: uv run example/utility/scripts/plot_curves.py
 """
@@ -6,13 +7,14 @@ Run from the repo root: uv run example/utility/scripts/plot_curves.py
 from pathlib import Path
 
 from StarPQ import GroundTruthMap, PredictionMap
-from utility.plots import PlotConfig, plot_shift_sequence
+from utility.plots import PlotConfig, plot_rq_and_sq, plot_shift_sequence
 from utility.samples import load_sample
 from utility.sequence import ASSETS_DIR, ShiftSequence
 
 FRAMES_DIR = ASSETS_DIR / "image_shift"
-OUTPUT_PATH = FRAMES_DIR / "StarPQ_curves.png"
-MAX_OFFSET: int | None = 100  # px left of the original layout, None = plot every frame
+OUTPUT_PATH = FRAMES_DIR / "shift_score_plot.png"
+RQ_SQ_OUTPUT_PATH = FRAMES_DIR / "shift_score_plot_rq.png"
+MAX_OFFSET: int | None = 125  # px left of the original layout, None = plot every frame
 
 
 def label_maps(path: Path) -> tuple[GroundTruthMap, PredictionMap]:
@@ -32,7 +34,12 @@ def main() -> None:
         # sequence, PlotConfig(dpi=300, max_offset=MAX_OFFSET, lambda_configs=((0, 0), (1, 1)))
         sequence, PlotConfig(dpi=300, max_offset=MAX_OFFSET)
     )
-    figure.savefig(OUTPUT_PATH, bbox_inches="tight")
+    figure.savefig(OUTPUT_PATH, bbox_inches='tight', pad_inches=0, transparent=True)
+
+    rq_sq_figure = plot_rq_and_sq(
+        sequence, PlotConfig(dpi=300, max_offset=MAX_OFFSET, lambda_configs=((0, 0), (1, 1)))
+    )
+    rq_sq_figure.savefig(RQ_SQ_OUTPUT_PATH, bbox_inches="tight", pad_inches=0, transparent=True)
 
 
 if __name__ == "__main__":

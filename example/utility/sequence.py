@@ -26,6 +26,7 @@ from StarPQ import (
 )
 from utility.samples import label_instances, load_mask, render_overlay
 
+
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 REFERENCE_IMAGE = ASSETS_DIR / "shift_reference.png"
 PREDICTION_IMAGE = ASSETS_DIR / "shift_prediction.png"
