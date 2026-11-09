@@ -3,6 +3,7 @@ import pytest
 
 from StarPQ import (
     CleanComponent,
+    Component,
     GroundTruthMap,
     MergeComponent,
     OverlapTable,
@@ -154,9 +155,14 @@ def test_heuristic_centers_a_pair_root_at_the_larger_end() -> None:
     assert result.sq == pytest.approx(9 / 10)
 
 
-def test_heuristic_centers_an_equal_area_pair_root_at_the_ground_truth() -> None:
-    # as above, but ground truth 1 and prediction 1 both have 6 px, so the tie goes to the
-    # ground truth and the edge from ground truth 2 into prediction 1 is dropped.
+@pytest.mark.parametrize("pair_center", ["area", "iou"])
+def test_heuristic_centers_a_tied_pair_root_at_the_ground_truth(
+    monkeypatch: pytest.MonkeyPatch, pair_center: str
+) -> None:
+    # as above, but ground truth 1 and prediction 1 both have 6 px, and both root stars
+    # have IoU 6 / 7. Either rule ties, so the ground truth is the center and the edge
+    # from ground truth 2 into prediction 1 is dropped.
+    monkeypatch.setattr("StarPQ.StarPQ.PAIR_CENTER", pair_center)
     result = evaluate([1, 1, 1, 1, 1, 1, 2], [2, 1, 1, 1, 1, 1, 1], heuristic=True)
 
     assert result.components == frozenset(
@@ -180,9 +186,32 @@ def test_heuristic_matches_the_optimum_on_single_stars(
     assert evaluate(ground_truth, prediction, heuristic=True) == evaluate(ground_truth, prediction)
 
 
+@pytest.mark.parametrize(
+    ("pair_center", "component"),
+    [
+        ("area", CleanComponent(SegmentId(1), SegmentId(1))),
+        ("iou", MergeComponent(SegmentId(1), frozenset({SegmentId(1), SegmentId(2)}))),
+    ],
+)
+def test_pair_center_rule_decides_the_center_of_a_pair_root(
+    monkeypatch: pytest.MonkeyPatch, pair_center: str, component: Component
+) -> None:
+    # ground truth 1 (7 px) and prediction 1 (6 px) point at each other, and ground truth 2
+    # lies inside prediction 1. Ground truth 1 is larger, but its star {prediction 1} has
+    # IoU 5 / 8, below the 6 / 8 of prediction 1's star {ground truth 1, ground truth 2}.
+    monkeypatch.setattr("StarPQ.StarPQ.PAIR_CENTER", pair_center)
+    result = evaluate([1, 1, 1, 1, 1, 1, 1, 2], [0, 0, 1, 1, 1, 1, 1, 1], heuristic=True)
+
+    assert result.components == frozenset({component})
+
+
+@pytest.mark.parametrize("pair_center", ["area", "iou"])
 @pytest.mark.parametrize("seed", range(50))
-def test_heuristic_never_beats_the_optimal_iou_sum(seed: int) -> None:
+def test_heuristic_never_beats_the_optimal_iou_sum(
+    monkeypatch: pytest.MonkeyPatch, seed: int, pair_center: str
+) -> None:
     # the heuristic picks some star forest, and the default selection is exact over all
+    monkeypatch.setattr("StarPQ.StarPQ.PAIR_CENTER", pair_center)
     rng = np.random.default_rng(seed)
     ground_truth = random_runs(rng, 40, 6)
     prediction = random_runs(rng, 40, 6)

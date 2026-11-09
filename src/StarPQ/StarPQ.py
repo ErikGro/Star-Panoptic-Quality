@@ -899,6 +899,30 @@ def select_star_forest(
 
 ### Star forest selection: heuristic root stars
 
+PairCenterRule = Literal["area", "iou"]
+
+# How `select_root_stars` centers a tree rooted at a bidirectional pair. "area" picks the
+# end with the larger area, which is then the largest segment of its tree, as a single
+# root is. "iou" picks the end whose root star has the higher IoU. Exact ties go to the
+# ground truth under either rule.
+PAIR_CENTER: PairCenterRule = "iou" # "area"
+
+
+def pair_center(
+    overlap_table: OverlapTable,
+    candidate_graph: CandidateGraph,
+    ground_truth_node: NodeId,
+    prediction_node: NodeId,
+) -> NodeId:
+    """The center of a tree rooted at a bidirectional pair, following `PAIR_CENTER`."""
+
+    def star_iou(center: NodeId) -> float:
+        return overlap_table.node_union_iou(center, candidate_graph.leaves_of(center))
+
+    key: Callable[[NodeId], float] = overlap_table.area if PAIR_CENTER == "area" else star_iou
+    # an exact tie goes to the ground truth, which comes first
+    return max((ground_truth_node, prediction_node), key=key)
+
 
 def select_root_stars(
     overlap_table: OverlapTable, candidate_graph: CandidateGraph
@@ -908,18 +932,14 @@ def select_root_stars(
 
     Each tree becomes a single star, centered at its root with the root's direct children
     as leaves. Nodes further down the tree are left unmatched. A tree rooted at a
-    bidirectional pair is centered at the end with the larger area, so the center is the
-    largest segment of its tree, as it is for a single root. An exact tie goes to the
-    ground truth. The other end of the pair becomes a leaf, and its own children are
-    dropped.
+    bidirectional pair is centered at the end chosen by `PAIR_CENTER`. The other end of
+    the pair becomes a leaf, and its own children are dropped.
 
     Unlike `select_star_forest`, this does not maximise the summed component IoU.
     """
 
     pair_centers = [
-        prediction_node
-        if overlap_table.area(prediction_node) > overlap_table.area(ground_truth_node)
-        else ground_truth_node
+        pair_center(overlap_table, candidate_graph, ground_truth_node, prediction_node)
         for ground_truth_node, prediction_node in bidirectional_pairs(
             overlap_table, candidate_graph
         )
@@ -1018,7 +1038,8 @@ def evaluate_StarPQ(
 
     With `heuristic=True` the components are not optimal: each in-tree of the candidate
     graph keeps only the star around its root (see `select_root_stars`). This serves as
-    a simple baseline against the exact selection.
+    a simple baseline against the exact selection. `PAIR_CENTER` decides which end of a
+    bidirectional pair root becomes the center.
 
     A ground-truth void mask is discounted from every IoU, so predictions are never
     penalised for covering unlabelled pixels, and an unmatched prediction lying mostly
