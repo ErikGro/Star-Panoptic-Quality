@@ -13,14 +13,28 @@ from StarPQ import (
 )
 
 
-def evaluate(ground_truth: list[int], prediction: list[int], void: list[bool] | None = None):
+def evaluate(
+    ground_truth: list[int],
+    prediction: list[int],
+    void: list[bool] | None = None,
+    heuristic: bool = False,
+):
     return evaluate_StarPQ(
         GroundTruthMap(
             np.array(ground_truth, dtype=np.int32),
             void=None if void is None else np.array(void, dtype=np.bool_),
         ),
         PredictionMap(np.array(prediction, dtype=np.int32)),
+        heuristic=heuristic,
     )
+
+
+def random_runs(rng: np.random.Generator, length: int, num_labels: int) -> list[int]:
+    """A 1D label map of piecewise-constant runs, so segments overlap in large chunks."""
+
+    boundaries = np.sort(rng.choice(np.arange(1, length), size=length // 4, replace=False))
+    run_labels = rng.integers(0, num_labels + 1, size=len(boundaries) + 1)
+    return [int(label) for label in run_labels[np.searchsorted(boundaries, np.arange(length))]]
 
 
 def test_clean_one_to_one_is_perfect() -> None:
@@ -108,6 +122,75 @@ def test_three_node_chain_resolves_the_path() -> None:
     assert not result.unmatched_prediction_segments
     assert result.sq == pytest.approx(1 / 3)
     assert result.rq == pytest.approx(2 / 3)
+
+
+def test_heuristic_keeps_only_the_star_around_the_root() -> None:
+    # same chain as above: ground truth 1 -> prediction 1 -> ground truth 2. The heuristic
+    # keeps only the edge into the root, ground truth 2, and drops ground truth 1.
+    result = evaluate(
+        [1, 2, 2, 2, 2, 2, 2, 2, 2, 2], [1, 1, 1, 0, 0, 0, 0, 0, 0, 0], heuristic=True
+    )
+
+    assert result.components == frozenset({CleanComponent(SegmentId(2), SegmentId(1))})
+    assert result.unmatched_ground_truth_segments == frozenset({1})
+    assert not result.unmatched_prediction_segments
+    assert result.sq == pytest.approx(2 / 10)
+    assert result.rq == pytest.approx(2 / 3)
+
+
+def test_heuristic_centers_a_pair_root_at_the_larger_end() -> None:
+    # ground truth 1 (6 px) and prediction 1 (9 px) point at each other. Prediction 2 lies
+    # inside ground truth 1 and ground truth 2 inside prediction 1. The larger prediction 1
+    # is the center, so the edge from prediction 2 into ground truth 1 is dropped.
+    result = evaluate(
+        [1, 1, 1, 1, 1, 1, 2, 2, 2, 2], [2, 1, 1, 1, 1, 1, 1, 1, 1, 1], heuristic=True
+    )
+
+    assert result.components == frozenset(
+        {MergeComponent(SegmentId(1), frozenset({SegmentId(1), SegmentId(2)}))}
+    )
+    assert result.unmatched_prediction_segments == frozenset({2})
+    assert not result.unmatched_ground_truth_segments
+    assert result.sq == pytest.approx(9 / 10)
+
+
+def test_heuristic_centers_an_equal_area_pair_root_at_the_ground_truth() -> None:
+    # as above, but ground truth 1 and prediction 1 both have 6 px, so the tie goes to the
+    # ground truth and the edge from ground truth 2 into prediction 1 is dropped.
+    result = evaluate([1, 1, 1, 1, 1, 1, 2], [2, 1, 1, 1, 1, 1, 1], heuristic=True)
+
+    assert result.components == frozenset(
+        {SplitComponent(SegmentId(1), frozenset({SegmentId(1), SegmentId(2)}))}
+    )
+    assert result.unmatched_ground_truth_segments == frozenset({2})
+    assert not result.unmatched_prediction_segments
+
+
+@pytest.mark.parametrize(
+    ("ground_truth", "prediction"),
+    [
+        ([1, 1, 2, 2], [7, 7, 9, 9]),
+        ([1, 1, 1, 1, 1, 1], [1, 1, 0, 2, 2, 2]),
+        ([1, 1, 0, 2, 2, 2], [1, 1, 1, 1, 1, 1]),
+    ],
+)
+def test_heuristic_matches_the_optimum_on_single_stars(
+    ground_truth: list[int], prediction: list[int]
+) -> None:
+    assert evaluate(ground_truth, prediction, heuristic=True) == evaluate(ground_truth, prediction)
+
+
+@pytest.mark.parametrize("seed", range(50))
+def test_heuristic_never_beats_the_optimal_iou_sum(seed: int) -> None:
+    # the heuristic picks some star forest, and the default selection is exact over all
+    rng = np.random.default_rng(seed)
+    ground_truth = random_runs(rng, 40, 6)
+    prediction = random_runs(rng, 40, 6)
+
+    heuristic = evaluate(ground_truth, prediction, heuristic=True)
+    optimal = evaluate(ground_truth, prediction)
+
+    assert heuristic.iou_sum <= optimal.iou_sum + 1e-9
 
 
 def test_result_is_deterministic_and_structurally_comparable() -> None:

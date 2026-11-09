@@ -420,7 +420,8 @@ class CandidateGraph:
     with u != w: v holds over half of u and gives over half of itself to w, and u and
     w are disjoint, so |v| > |u|. The only cycles are therefore bidirectional pairs,
     and each connected component is an in-tree whose root is either one node without
-    an outgoing edge or one bidirectional pair. `select_star_forest` relies on this.
+    an outgoing edge or one bidirectional pair. `select_star_forest` and
+    `select_root_stars` rely on this.
 
     The two indices must agree, so `add_edge` is the only operation that writes to
     the fields.
@@ -447,7 +448,8 @@ class CandidateGraph:
     def path_nodes(self) -> set[NodeId]:
         """Nodes that are both a center and a leaf: the StarPQ invariant violations.
 
-        `select_star_forest` never produces one; `build_result` asserts there are none.
+        Neither `select_star_forest` nor `select_root_stars` produces one; `build_result`
+        asserts there are none.
         """
 
         return self.incoming.keys() & self.outgoing.keys()
@@ -729,6 +731,12 @@ def bidirectional_pairs(overlap_table: OverlapTable, graph: CandidateGraph) -> E
     }
 
 
+def single_roots(graph: CandidateGraph) -> list[NodeId]:
+    """Roots that are a single node: centers without an outgoing edge."""
+
+    return [center for center in graph.incoming if center not in graph.outgoing]
+
+
 ### Star forest selection: exact maximisation of the summed component IoU
 
 # Bounds the exhaustive search at one center to 2^16 IoU evaluations; see `solve_node`.
@@ -873,10 +881,9 @@ def select_star_forest(
     StarPQ at lambda == 1 cannot.
     """
 
-    single_roots = [
-        center for center in candidate_graph.incoming if center not in candidate_graph.outgoing
-    ]
-    trees = [solve_tree(overlap_table, candidate_graph, root) for root in single_roots] + [
+    trees = [
+        solve_tree(overlap_table, candidate_graph, root) for root in single_roots(candidate_graph)
+    ] + [
         max(  # an exact tie goes to the ground truth, which comes first
             solve_tree(overlap_table, candidate_graph, ground_truth_node),
             solve_tree(overlap_table, candidate_graph, prediction_node),
@@ -888,6 +895,41 @@ def select_star_forest(
     ]
 
     return CandidateGraph.from_edges(edge for _, edges in trees for edge in edges)
+
+
+### Star forest selection: heuristic root stars
+
+
+def select_root_stars(
+    overlap_table: OverlapTable, candidate_graph: CandidateGraph
+) -> CandidateGraph:
+    """2. Heuristic alternative to `select_star_forest`: keep only the edges that point
+    directly at the root of each in-tree (see `CandidateGraph`), and drop all others.
+
+    Each tree becomes a single star, centered at its root with the root's direct children
+    as leaves. Nodes further down the tree are left unmatched. A tree rooted at a
+    bidirectional pair is centered at the end with the larger area, so the center is the
+    largest segment of its tree, as it is for a single root. An exact tie goes to the
+    ground truth. The other end of the pair becomes a leaf, and its own children are
+    dropped.
+
+    Unlike `select_star_forest`, this does not maximise the summed component IoU.
+    """
+
+    pair_centers = [
+        prediction_node
+        if overlap_table.area(prediction_node) > overlap_table.area(ground_truth_node)
+        else ground_truth_node
+        for ground_truth_node, prediction_node in bidirectional_pairs(
+            overlap_table, candidate_graph
+        )
+    ]
+
+    return CandidateGraph.from_edges(
+        (leaf, center)
+        for center in single_roots(candidate_graph) + pair_centers
+        for leaf in candidate_graph.leaves_of(center)
+    )
 
 
 def make_component(
@@ -926,7 +968,8 @@ def build_result(
     """4. Read components and unmatched segments off a path-free graph."""
 
     # Regression guard, not a runtime risk: in every tree `select_star_forest` solves, a
-    # node either centers its kept leaves or is a leaf, never both.
+    # node either centers its kept leaves or is a leaf, never both. `select_root_stars`
+    # keeps only edges into one center per tree.
     if graph.path_nodes:
         raise ValueError(f"graph still contains path nodes (center and leaf): {graph.path_nodes}")
 
@@ -957,6 +1000,8 @@ def evaluate_StarPQ(
     prediction: PredictionMap,
     lambda_merge: float = 1,
     lambda_split: float = 1,
+    *,
+    heuristic: bool = False,
 ) -> StarPQResult:
     """Computes StarPQ for a *single class* given two instance label maps, where distinct
     positive integers denote distinct segments.
@@ -967,9 +1012,13 @@ def evaluate_StarPQ(
     lambda towards 0 forgives the surplus segments of merges or splits respectively,
     which is appropriate when the reference annotations carry the corresponding bias.
 
-    The components do not depend on either lambda: they maximise the summed IoU, and
-    the lambdas only decide how their surplus segments are charged. So
+    The components do not depend on either lambda. By default they maximise the summed
+    IoU, and the lambdas only decide how their surplus segments are charged. So
     `StarPQResult.with_lambdas` rescores the same components without recomputing them.
+
+    With `heuristic=True` the components are not optimal: each in-tree of the candidate
+    graph keeps only the star around its root (see `select_root_stars`). This serves as
+    a simple baseline against the exact selection.
 
     A ground-truth void mask is discounted from every IoU, so predictions are never
     penalised for covering unlabelled pixels, and an unmatched prediction lying mostly
@@ -980,7 +1029,8 @@ def evaluate_StarPQ(
         ground_truth.labels, prediction.labels, ground_truth.void
     )
     candidate_graph = construct_candidate_graph(overlap_table)
-    star_forest = select_star_forest(overlap_table, candidate_graph)
+    select = select_root_stars if heuristic else select_star_forest
+    star_forest = select(overlap_table, candidate_graph)
 
     return build_result(overlap_table, star_forest, lambda_merge, lambda_split)
 
