@@ -952,6 +952,23 @@ def select_root_stars(
     )
 
 
+def apply_star_threshold(
+    overlap_table: OverlapTable, star_forest: CandidateGraph, star_threshold: float
+) -> CandidateGraph:
+    """3. Remove every star whose IoU is <= `star_threshold`. Its segments become unmatched.
+
+    The selection is not repeated, so the segments of a removed star do not join another
+    star. A star's IoU is always > 0, so a threshold of 0 removes nothing.
+    """
+
+    return CandidateGraph.from_edges(
+        (leaf, center)
+        for center, leaves in star_forest.incoming.items()
+        if overlap_table.node_union_iou(center, leaves) > star_threshold
+        for leaf in leaves
+    )
+
+
 def make_component(
     overlap_table: OverlapTable, center: NodeId, leaves: frozenset[NodeId]
 ) -> Component:
@@ -1022,6 +1039,7 @@ def evaluate_StarPQ(
     lambda_split: float = 1,
     *,
     heuristic: bool = False,
+    star_threshold: float = 0,
 ) -> StarPQResult:
     """Computes StarPQ for a *single class* given two instance label maps, where distinct
     positive integers denote distinct segments.
@@ -1041,6 +1059,9 @@ def evaluate_StarPQ(
     a simple baseline against the exact selection. `PAIR_CENTER` decides which end of a
     bidirectional pair root becomes the center.
 
+    `star_threshold` removes every selected star whose IoU is <= the threshold and leaves
+    its segments unmatched (see `apply_star_threshold`). The default of 0 removes nothing.
+
     A ground-truth void mask is discounted from every IoU, so predictions are never
     penalised for covering unlabelled pixels, and an unmatched prediction lying mostly
     in the void is ignored rather than counted as a false positive.
@@ -1052,6 +1073,7 @@ def evaluate_StarPQ(
     candidate_graph = construct_candidate_graph(overlap_table)
     select = select_root_stars if heuristic else select_star_forest
     star_forest = select(overlap_table, candidate_graph)
+    star_forest = apply_star_threshold(overlap_table, star_forest, star_threshold)
 
     return build_result(overlap_table, star_forest, lambda_merge, lambda_split)
 

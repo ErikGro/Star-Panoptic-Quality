@@ -19,6 +19,7 @@ def evaluate(
     prediction: list[int],
     void: list[bool] | None = None,
     heuristic: bool = False,
+    star_threshold: float = 0,
 ):
     return evaluate_StarPQ(
         GroundTruthMap(
@@ -27,6 +28,7 @@ def evaluate(
         ),
         PredictionMap(np.array(prediction, dtype=np.int32)),
         heuristic=heuristic,
+        star_threshold=star_threshold,
     )
 
 
@@ -115,7 +117,7 @@ def test_recognition_quality_halves_both_false_positives_and_negatives() -> None
 def test_three_node_chain_resolves_the_path() -> None:
     # ground truth 1 sits inside prediction 1, which sits mostly inside ground truth 2,
     # so prediction 1 is both a center (of gt 1) and a leaf (of gt 2) — a path that
-    # step 3 must break. Splitting wins here: prediction 1 keeps ground truth 1.
+    # step 2 must break. Splitting wins here: prediction 1 keeps ground truth 1.
     result = evaluate([1, 2, 2, 2, 2, 2, 2, 2, 2, 2], [1, 1, 1, 0, 0, 0, 0, 0, 0, 0])
 
     assert result.components == frozenset({CleanComponent(SegmentId(1), SegmentId(1))})
@@ -220,6 +222,28 @@ def test_heuristic_never_beats_the_optimal_iou_sum(
     optimal = evaluate(ground_truth, prediction)
 
     assert heuristic.iou_sum <= optimal.iou_sum + 1e-9
+
+
+def test_star_threshold_removes_stars_at_or_below_it() -> None:
+    # two clean stars: ground truth 1 with prediction 1 has IoU 2 / 4, ground truth 2
+    # with prediction 2 has IoU 3 / 4. A threshold of 0.5 removes the first star and
+    # leaves its segments unmatched. A threshold of 0 keeps both.
+    ground_truth = [1, 1, 0, 0, 2, 2, 2, 0]
+    prediction = [1, 1, 1, 1, 2, 2, 2, 2]
+
+    keep_all = evaluate(ground_truth, prediction, star_threshold=0.0)
+    assert keep_all == evaluate(ground_truth, prediction)  # 0 is the default
+    assert keep_all.component_counts == {"clean": 2, "merge": 0, "split": 0}
+    assert not keep_all.unmatched_ground_truth_segments
+    assert not keep_all.unmatched_prediction_segments
+    assert keep_all.StarPQ == pytest.approx((2 / 4 + 3 / 4) / 2)
+
+    thresholded = evaluate(ground_truth, prediction, star_threshold=0.5)
+    assert thresholded.components == frozenset({CleanComponent(SegmentId(2), SegmentId(2))})
+    assert thresholded.unmatched_ground_truth_segments == frozenset({1})
+    assert thresholded.unmatched_prediction_segments == frozenset({1})
+    assert thresholded.sq == pytest.approx(3 / 4)
+    assert thresholded.rq == pytest.approx(1 / (1 + 0.5 + 0.5))
 
 
 def test_result_is_deterministic_and_structurally_comparable() -> None:
