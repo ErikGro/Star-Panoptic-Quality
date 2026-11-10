@@ -14,12 +14,20 @@ from StarPQ import (
 )
 
 
+def by_segment_id(lambdas: dict[int, float] | None) -> dict[SegmentId, float] | None:
+    if lambdas is None:
+        return None
+    return {SegmentId(label): value for label, value in lambdas.items()}
+
+
 def evaluate(
     ground_truth: list[int],
     prediction: list[int],
     void: list[bool] | None = None,
     heuristic: bool = False,
     star_threshold: float = 0,
+    instance_lambda_merge: dict[int, float] | None = None,
+    instance_lambda_split: dict[int, float] | None = None,
 ):
     return evaluate_StarPQ(
         GroundTruthMap(
@@ -29,6 +37,8 @@ def evaluate(
         PredictionMap(np.array(prediction, dtype=np.int32)),
         heuristic=heuristic,
         star_threshold=star_threshold,
+        instance_lambda_merge=by_segment_id(instance_lambda_merge),
+        instance_lambda_split=by_segment_id(instance_lambda_split),
     )
 
 
@@ -244,6 +254,58 @@ def test_star_threshold_removes_stars_at_or_below_it() -> None:
     assert thresholded.unmatched_prediction_segments == frozenset({1})
     assert thresholded.sq == pytest.approx(3 / 4)
     assert thresholded.rq == pytest.approx(1 / (1 + 0.5 + 0.5))
+
+
+def test_instance_lambda_split_overrides_the_global_lambda_of_its_ground_truth() -> None:
+    # ground truth 1 is split into predictions 1 and 2, so one prediction is surplus. The
+    # instance lambda of ground truth 1 replaces the global lambda_split = 1 for it.
+    ground_truth, prediction = [1, 1, 1, 1, 1, 1], [1, 1, 0, 2, 2, 2]
+
+    assert evaluate(ground_truth, prediction).FP == 1
+    assert evaluate(ground_truth, prediction, instance_lambda_split={1: 0}).FP == 0
+
+    partly_forgiven = evaluate(ground_truth, prediction, instance_lambda_split={1: 1 / 3})
+    assert partly_forgiven.FP == pytest.approx(1 / 3)
+    assert partly_forgiven.rq == pytest.approx(1 / (1 + 0.5 / 3))
+
+
+def test_instance_lambda_merge_charges_all_but_the_smallest_lambda_of_a_merge() -> None:
+    # prediction 1 merges ground truths 1, 2 and 3, so two ground truths are surplus. The
+    # ground truth with the smallest lambda_merge is free and the others are charged their
+    # own. So a single flagged ground truth forgives nothing.
+    ground_truth, prediction = [1, 1, 2, 2, 3, 3], [1, 1, 1, 1, 1, 1]
+
+    def false_negatives(instance_lambda_merge: dict[int, float]) -> float:
+        return evaluate(ground_truth, prediction, instance_lambda_merge=instance_lambda_merge).FN
+
+    assert false_negatives({}) == 2
+    assert false_negatives({1: 0}) == 2
+    assert false_negatives({1: 0, 2: 0}) == 1
+    assert false_negatives({1: 0, 2: 0, 3: 0}) == 0
+    assert false_negatives({1: 1 / 3, 2: 1 / 3}) == pytest.approx(1 / 3 + 1)
+
+
+def test_instance_lambda_of_an_unknown_ground_truth_is_rejected() -> None:
+    with pytest.raises(KeyError):
+        evaluate([1, 1], [1, 1], instance_lambda_merge={7: 0})
+
+
+def test_with_lambdas_rescores_with_instance_lambdas() -> None:
+    # prediction 1 merges ground truths 1 and 2
+    ground_truth, prediction = [1, 1, 0, 2, 2, 2], [1, 1, 1, 1, 1, 1]
+
+    plain = evaluate(ground_truth, prediction)
+    forgiven = evaluate(ground_truth, prediction, instance_lambda_merge={1: 0, 2: 0})
+    rescored = plain.with_lambdas(
+        lambda_split=1, lambda_merge=1, instance_lambda_merge={SegmentId(1): 0, SegmentId(2): 0}
+    )
+
+    assert (plain.FN, forgiven.FN) == (1, 0)
+    assert rescored == forgiven
+    assert rescored != plain
+    # instance lambdas left out are kept, and an empty mapping clears them
+    assert forgiven.with_lambdas(lambda_split=1, lambda_merge=1) == forgiven
+    assert forgiven.with_lambdas(lambda_split=1, lambda_merge=1, instance_lambda_merge={}) == plain
 
 
 def test_result_is_deterministic_and_structurally_comparable() -> None:

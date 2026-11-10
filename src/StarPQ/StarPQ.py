@@ -2,6 +2,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from itertools import chain, combinations
+from types import MappingProxyType
 from typing import Literal, NewType, get_args
 
 import numpy as np
@@ -480,6 +481,20 @@ class CandidateGraph:
         self.incoming.setdefault(center, set()).add(leaf)
 
 
+def freeze_instance_lambdas(
+    ground_truth_ids: npt.NDArray[np.int32], lambdas: Mapping[SegmentId, float]
+) -> Mapping[SegmentId, float]:
+    """A read-only copy of per-instance lambdas, keyed by ground-truth segment id.
+
+    Raises KeyError for an id that is not a ground-truth segment (see `dense_indices`),
+    so a lambda meant for another map cannot be ignored silently.
+    """
+
+    frozen = {SegmentId(int(label)): float(value) for label, value in lambdas.items()}
+    dense_indices(ground_truth_ids, frozen)
+    return MappingProxyType(frozen)
+
+
 @dataclass(frozen=True)
 class StarPQResult:
     overlap_table: OverlapTable = field(
@@ -490,6 +505,24 @@ class StarPQResult:
     unmatched_ground_truth_segments: frozenset[SegmentId]
     lambda_merge: float
     lambda_split: float
+    # Overrides of the two lambdas above for single ground-truth segments, by segment id.
+    # Compared, but left out of the hash, because a mapping is unhashable.
+    instance_lambda_merge: Mapping[SegmentId, float] = field(default_factory=dict, hash=False)
+    instance_lambda_split: Mapping[SegmentId, float] = field(default_factory=dict, hash=False)
+
+    def __post_init__(self) -> None:
+        # Read-only copies, so the cached FP and FN cannot go stale.
+        ground_truth_ids = self.overlap_table.ground_truth_ids
+        object.__setattr__(
+            self,
+            "instance_lambda_merge",
+            freeze_instance_lambdas(ground_truth_ids, self.instance_lambda_merge),
+        )
+        object.__setattr__(
+            self,
+            "instance_lambda_split",
+            freeze_instance_lambdas(ground_truth_ids, self.instance_lambda_split),
+        )
 
     ### Metric
 
@@ -529,10 +562,11 @@ class StarPQResult:
         Component-anchored: each clean/split/merge group counts as one component,
         regardless of how many segments it contains. Extra segments of splits and
         merges are charged to FP/FN via lambda_split/lambda_merge rather than to TP.
+        An instance lambda replaces the global one for the ground-truth segment it names.
 
-        `TP + FN` partitions the ground-truth segments iff lambda_merge == 1, and
-        `TP + FP` partitions the prediction segments iff lambda_split == 1.
-        At lambda_split == lambda_merge == 1 the denominator reduces to
+        Without instance lambdas, `TP + FN` partitions the ground-truth segments iff
+        lambda_merge == 1, and `TP + FP` partitions the prediction segments iff
+        lambda_split == 1. At lambda_split == lambda_merge == 1 the denominator reduces to
         0.5 x (#predictions + #ground truths) and is independent of the assignment,
         which is the setting directly comparable to panoptic quality.
         """
@@ -549,19 +583,41 @@ class StarPQResult:
         """One per component, independent of its cardinality and of either lambda."""
         return self.num_components
 
+    def lambda_split_of(self, ground_truth: SegmentId) -> float:
+        """lambda_split of one ground-truth segment: its instance value, else the global one."""
+        return self.instance_lambda_split.get(ground_truth, self.lambda_split)
+
+    def lambda_merge_of(self, ground_truth: SegmentId) -> float:
+        """lambda_merge of one ground-truth segment: its instance value, else the global one."""
+        return self.instance_lambda_merge.get(ground_truth, self.lambda_merge)
+
     @cached_property
     def FP(self) -> float:
-        """lambda_split = 1 -> extra split predictions counted as FP; TP + FP partitions P
+        """Unmatched predictions, plus the extra predictions of every split, weighted by the
+        lambda_split of the split's ground truth.
+
+        lambda_split = 1 -> extra split predictions counted as FP; TP + FP partitions P
         lambda_split = 0 -> extra split predictions forgiven; they appear in no term
         """
-        return self.num_unmatched_prediction_segments + self.extra_split_edges * self.lambda_split
+        return self.num_unmatched_prediction_segments + sum(
+            self.lambda_split_of(split.ground_truth) * (len(split.predictions) - 1)
+            for split in self.components_by_type(SplitComponent)
+        )
 
     @cached_property
     def FN(self) -> float:
-        """lambda_merge = 1 -> extra merge references counted as FN; TP + FN partitions G
+        """Unmatched ground truths, plus the extra ground truths of every merge, each
+        weighted by its own lambda_merge. The ground truth with the smallest lambda_merge is
+        the one the merge's TP accounts for, so it is not charged. A merge is therefore only
+        forgiven among ground truths that all carry a low lambda_merge.
+
+        lambda_merge = 1 -> extra merge references counted as FN; TP + FN partitions G
         lambda_merge = 0 -> extra merge references forgiven; they appear in no term
         """
-        return self.num_unmatched_ground_truth_segments + self.extra_merge_edges * self.lambda_merge
+        return self.num_unmatched_ground_truth_segments + sum(
+            sum(sorted(self.lambda_merge_of(label) for label in merge.ground_truths)[1:])
+            for merge in self.components_by_type(MergeComponent)
+        )
 
     ### Components
 
@@ -607,17 +663,49 @@ class StarPQResult:
 
     # Utility
 
-    def with_lambdas(self, *, lambda_split: float, lambda_merge: float) -> StarPQResult:
-        return replace(self, lambda_split=lambda_split, lambda_merge=lambda_merge)
+    def with_lambdas(
+        self,
+        *,
+        lambda_split: float,
+        lambda_merge: float,
+        instance_lambda_split: Mapping[SegmentId, float] | None = None,
+        instance_lambda_merge: Mapping[SegmentId, float] | None = None,
+    ) -> StarPQResult:
+        """The same components, rescored. An instance mapping left at None keeps the current
+        instance lambdas, and an empty mapping clears them.
+        """
+
+        if instance_lambda_split is None:
+            instance_lambda_split = self.instance_lambda_split
+        if instance_lambda_merge is None:
+            instance_lambda_merge = self.instance_lambda_merge
+
+        return replace(
+            self,
+            lambda_split=lambda_split,
+            lambda_merge=lambda_merge,
+            instance_lambda_split=instance_lambda_split,
+            instance_lambda_merge=instance_lambda_merge,
+        )
 
     def __str__(self) -> str:
         counts = ", ".join(
             f"{component_type} = {count}" for component_type, count in self.component_counts.items()
         )
+        instance_lambdas = [
+            f"instance {name}: "
+            + ", ".join(f"{label} = {value:g}" for label, value in sorted(lambdas.items()))
+            for name, lambdas in (
+                ("λ_split", self.instance_lambda_split),
+                ("λ_merge", self.instance_lambda_merge),
+            )
+            if lambdas
+        ]
         return "\n".join(
             [
                 f"{self.__repr__()}, "
                 f"λ_split = {self.lambda_split:g}, λ_merge = {self.lambda_merge:g})",
+                *instance_lambdas,
                 f"components: {self.num_components} ({counts})",
                 f"unmatched ground truth segments: {self.num_unmatched_ground_truth_segments}",
                 f"unmatched prediction segments: {self.num_unmatched_prediction_segments}",
@@ -631,6 +719,12 @@ class StarPQResult:
         return {
             "lambda_merge": self.lambda_merge,
             "lambda_split": self.lambda_split,
+            "instance_lambda_merge": {
+                str(label): value for label, value in sorted(self.instance_lambda_merge.items())
+            },
+            "instance_lambda_split": {
+                str(label): value for label, value in sorted(self.instance_lambda_split.items())
+            },
             "StarPQ": self.StarPQ,
             "sq": self.sq,
             "rq": self.rq,
@@ -1001,6 +1095,8 @@ def build_result(
     graph: CandidateGraph,
     lambda_merge: float,
     lambda_split: float,
+    instance_lambda_merge: Mapping[SegmentId, float] | None = None,
+    instance_lambda_split: Mapping[SegmentId, float] | None = None,
 ) -> StarPQResult:
     """4. Read components and unmatched segments off a path-free graph."""
 
@@ -1029,6 +1125,8 @@ def build_result(
         ),
         lambda_merge=lambda_merge,
         lambda_split=lambda_split,
+        instance_lambda_merge=instance_lambda_merge or {},
+        instance_lambda_split=instance_lambda_split or {},
     )
 
 
@@ -1040,6 +1138,8 @@ def evaluate_StarPQ(
     *,
     heuristic: bool = False,
     star_threshold: float = 0,
+    instance_lambda_merge: Mapping[SegmentId, float] | None = None,
+    instance_lambda_split: Mapping[SegmentId, float] | None = None,
 ) -> StarPQResult:
     """Computes StarPQ for a *single class* given two instance label maps, where distinct
     positive integers denote distinct segments.
@@ -1053,6 +1153,14 @@ def evaluate_StarPQ(
     The components do not depend on either lambda. By default they maximise the summed
     IoU, and the lambdas only decide how their surplus segments are charged. So
     `StarPQResult.with_lambdas` rescores the same components without recomputing them.
+
+    `instance_lambda_merge` and `instance_lambda_split` override the two lambdas for single
+    ground-truth segments, given by their id. They express where the reference itself is
+    uncertain, for example because some experts merged or split these segments. A split is
+    charged with the lambda_split of its ground truth. A merge charges each of its ground
+    truths its own lambda_merge, except the one with the smallest value. So a merge is only
+    forgiven among ground truths that all carry a low lambda_merge. An id that is not a
+    ground-truth segment raises KeyError.
 
     With `heuristic=True` the components are not optimal: each in-tree of the candidate
     graph keeps only the star around its root (see `select_root_stars`). This serves as
@@ -1075,7 +1183,14 @@ def evaluate_StarPQ(
     star_forest = select(overlap_table, candidate_graph)
     star_forest = apply_star_threshold(overlap_table, star_forest, star_threshold)
 
-    return build_result(overlap_table, star_forest, lambda_merge, lambda_split)
+    return build_result(
+        overlap_table,
+        star_forest,
+        lambda_merge,
+        lambda_split,
+        instance_lambda_merge,
+        instance_lambda_split,
+    )
 
 
 ### Panoptic Quality: the panopticapi baseline, on the same overlap table
