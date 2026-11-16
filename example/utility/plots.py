@@ -13,19 +13,17 @@ import matplotlib
 
 from utility.sequence import ShiftSequence
 
-font = {'family' : 'Times New Roman'}
-
-matplotlib.rc('font', **font)
+matplotlib.rc("font", family="Times New Roman", weight="450")
 
 type LambdaConfig = tuple[float, float]  # (lambda_split, lambda_merge)
 
 # Categorical slots of the dataviz reference palette. Each series has its own color, so it
 # keeps that color when other series are hidden.
 LAMBDA_COLORS: dict[LambdaConfig, str] = {
-    (0, 0): "#2a78d6",
-    (0, 1): "#1baf7a", # eb6834
-    (1, 0): "#1baf7a", # 1baf7a
-    (1, 1): "#eda100",
+    (0, 0): "#00BE4F",
+    (0, 1): "#BEB200", # eb6834
+    (1, 0): "#BEB200", # 1baf7a
+    (1, 1): "#BE0000",
 }
 PQ_COLOR = "#e87ba4"
 EXTRA_LAMBDA_COLORS = ("#008300", "#6250d6", "#e34948")  # other lambda values, in order
@@ -33,6 +31,7 @@ EXTRA_LAMBDA_COLORS = ("#008300", "#6250d6", "#e34948")  # other lambda values, 
 # Light chart chrome of the same palette.
 SURFACE = "#fcfcfb"
 INK = "#0b0b0b"
+TEXT_INK = "#000000"
 SECONDARY_INK = "#52514e"
 MUTED_INK = "#898781"
 GRIDLINE = "#e1e0d9"
@@ -93,7 +92,7 @@ def plot_curve(
         offsets,
         values,
         color=color,
-        linewidth=1.5,
+        linewidth=2,
         linestyle=linestyle,
         solid_capstyle="round",
         zorder=zorder,
@@ -165,7 +164,10 @@ def plot_shift_sequence(sequence: ShiftSequence, config: PlotConfig | None = Non
             color=color,
             linestyle="-",
             zorder=3 if lambda_merge else 2,
-            label=f"StarPQ, λ_split = {lambda_split:g}, λ_merge = {lambda_merge:g}",
+            label=(
+                rf"StarPQ, $\lambda_{{\mathrm{{split}}}} = {lambda_split:g}$, "
+                rf"$\lambda_{{\mathrm{{merge}}}} = {lambda_merge:g}$"
+            ),
             value_side=value_side,
         )
 
@@ -229,7 +231,8 @@ def plot_rq_and_sq(sequence: ShiftSequence, config: PlotConfig | None = None) ->
             color=color,
             linestyle="-",
             zorder=3 if lambda_merge else 2,
-            label=f"RQ, λ_split = {lambda_split:g}, λ_merge = {lambda_merge:g}",
+            label=(rf"RQ (StarPQ) $\lambda_{{\mathrm{{split}}}} = {lambda_split:g}$, "
+                   rf"$\lambda_{{\mathrm{{merge}}}} = {lambda_merge:g}$"),
             value_side=value_side,
         )
 
@@ -241,7 +244,7 @@ def plot_rq_and_sq(sequence: ShiftSequence, config: PlotConfig | None = None) ->
         color=SQ_COLOR,
         linestyle=":",
         zorder=2,
-        label="SQ (any λ)",
+        label="SQ (StarPQ) any λ",
         value_side=value_side,
     )
 
@@ -255,7 +258,7 @@ def plot_rq_and_sq(sequence: ShiftSequence, config: PlotConfig | None = None) ->
             color=PQ_COLOR,
             linestyle="dashed",
             zorder=2,
-            label="RQ of PQ",
+            label="RQ (PQ)",
             value_side=value_side,
         )
 
@@ -290,12 +293,12 @@ def style_axes(
             [f"{value:g}" for value in pixels_moved],
         )
     axes.set_ylim(config.y_limits)
-    axes.set_xlabel("Horizontal shift Δx (px)", color=SECONDARY_INK, fontsize=14)
-    axes.set_ylabel("Score", color=SECONDARY_INK, fontsize=14)
+    axes.set_xlabel("Horizontal shift Δx (px)", color=TEXT_INK, fontsize=20)
+    axes.set_ylabel("Score", color=TEXT_INK, fontsize=20)
 
-    axes.grid(color=GRIDLINE, linewidth=0.75)
+    axes.grid(color=GRIDLINE, linewidth=1)
     axes.set_axisbelow(True)
-    axes.tick_params(colors=MUTED_INK, labelcolor=SECONDARY_INK, labelsize=14)
+    axes.tick_params(colors=TEXT_INK, color=TEXT_INK, labelsize=16)
     axes.yaxis.set_ticks_position(far_side)
     axes.yaxis.set_label_position(far_side)
     for side in ("top", zero_side):
@@ -304,6 +307,6 @@ def style_axes(
         axes.spines[side].set_color(BASELINE)
 
     if legend:
-        axes_legend = axes.legend(loc=f"upper {far_side}", frameon=False, fontsize=14)
+        axes_legend = axes.legend(loc=f"upper {far_side}", frameon=False, fontsize=16)
         for text in axes_legend.get_texts():
-            text.set_color(SECONDARY_INK)
+            text.set_color(TEXT_INK)
