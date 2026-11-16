@@ -13,17 +13,17 @@ import matplotlib
 
 from utility.sequence import ShiftSequence
 
-matplotlib.rc("font", family="Times New Roman", weight="450")
+matplotlib.rc("font", family="Times New Roman", weight="400")
 
 type LambdaConfig = tuple[float, float]  # (lambda_split, lambda_merge)
 
 # Categorical slots of the dataviz reference palette. Each series has its own color, so it
 # keeps that color when other series are hidden.
 LAMBDA_COLORS: dict[LambdaConfig, str] = {
-    (0, 0): "#00BE4F",
-    (0, 1): "#BEB200", # eb6834
-    (1, 0): "#BEB200", # 1baf7a
-    (1, 1): "#BE0000",
+    (0, 0): "#0072B2",
+    (0, 1): "#E69F00", # eb6834
+    (1, 0): "#E69F00", # 1baf7a
+    (1, 1): "#009E73",
 }
 PQ_COLOR = "#e87ba4"
 EXTRA_LAMBDA_COLORS = ("#008300", "#6250d6", "#e34948")  # other lambda values, in order
@@ -75,7 +75,7 @@ def lambda_colors(lambda_configs: Sequence[LambdaConfig]) -> list[str]:
 
 def plot_curve(
     axes: Axes,
-    offsets: list[int],
+    offsets: list[float],
     values: list[float],
     *,
     color: str,
@@ -268,7 +268,7 @@ def plot_rq_and_sq(sequence: ShiftSequence, config: PlotConfig | None = None) ->
 
 def style_axes(
     axes: Axes,
-    offsets: list[int],
+    offsets: list[float],
     config: PlotConfig,
     zero_side: Literal["left", "right"],
     far_side: Literal["left", "right"],
@@ -307,6 +307,12 @@ def style_axes(
         axes.spines[side].set_color(BASELINE)
 
     if legend:
+        # axes_legend = axes.legend(loc=f"upper {far_side}", frameon=False, fontsize=16)
+        # for text in axes_legend.get_texts():
+        #     text.set_color(TEXT_INK)
+
         axes_legend = axes.legend(loc=f"upper {far_side}", frameon=False, fontsize=16)
         for text in axes_legend.get_texts():
             text.set_color(TEXT_INK)
+        for handle in axes_legend.legend_handles:
+            handle.set_linewidth(3.5)
