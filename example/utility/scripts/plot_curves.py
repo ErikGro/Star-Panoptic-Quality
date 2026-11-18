@@ -21,9 +21,10 @@ def main() -> None:
     sequence = evaluate_image_shift_sequence(subpixels=SUBPIXELS)
     figure = plot_shift_sequence(
         # sequence, PlotConfig(dpi=300, max_offset=MAX_OFFSET, lambda_configs=((0, 0), (1, 1)))
-        sequence, PlotConfig(dpi=300, max_offset=MAX_OFFSET)
+        sequence,
+        PlotConfig(dpi=300, max_offset=MAX_OFFSET),
     )
-    figure.savefig(OUTPUT_PATH, bbox_inches='tight', pad_inches=0, transparent=True)
+    figure.savefig(OUTPUT_PATH, bbox_inches="tight", pad_inches=0, transparent=True)
 
     rq_sq_figure = plot_rq_and_sq(
         sequence, PlotConfig(dpi=300, max_offset=MAX_OFFSET, lambda_configs=((0, 0), (1, 1)))

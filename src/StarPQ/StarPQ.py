@@ -999,7 +999,7 @@ PairCenterRule = Literal["area", "iou"]
 # end with the larger area, which is then the largest segment of its tree, as a single
 # root is. "iou" picks the end whose root star has the higher IoU. Exact ties go to the
 # ground truth under either rule.
-PAIR_CENTER: PairCenterRule = "iou" # "area"
+PAIR_CENTER: PairCenterRule = "iou"  # "area"
 
 
 def pair_center(

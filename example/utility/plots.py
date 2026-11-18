@@ -6,10 +6,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+import matplotlib
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.ticker import AutoLocator
-import matplotlib
 
 from utility.sequence import ShiftSequence
 
@@ -21,8 +21,8 @@ type LambdaConfig = tuple[float, float]  # (lambda_split, lambda_merge)
 # keeps that color when other series are hidden.
 LAMBDA_COLORS: dict[LambdaConfig, str] = {
     (0, 0): "#0072B2",
-    (0, 1): "#E69F00", # eb6834
-    (1, 0): "#E69F00", # 1baf7a
+    (0, 1): "#E69F00",  # eb6834
+    (1, 0): "#E69F00",  # 1baf7a
     (1, 1): "#009E73",
 }
 PQ_COLOR = "#e87ba4"
@@ -231,8 +231,10 @@ def plot_rq_and_sq(sequence: ShiftSequence, config: PlotConfig | None = None) ->
             color=color,
             linestyle="-",
             zorder=3 if lambda_merge else 2,
-            label=(rf"RQ (StarPQ) $\lambda_{{\mathrm{{split}}}} = {lambda_split:g}$, "
-                   rf"$\lambda_{{\mathrm{{merge}}}} = {lambda_merge:g}$"),
+            label=(
+                rf"RQ (StarPQ) $\lambda_{{\mathrm{{split}}}} = {lambda_split:g}$, "
+                rf"$\lambda_{{\mathrm{{merge}}}} = {lambda_merge:g}$"
+            ),
             value_side=value_side,
         )
 
@@ -247,7 +249,6 @@ def plot_rq_and_sq(sequence: ShiftSequence, config: PlotConfig | None = None) ->
         label="SQ (StarPQ) any λ",
         value_side=value_side,
     )
-
 
     if config.show_pq:
         pq_rq = [result.rq for result in sequence.pq_results]

@@ -64,9 +64,9 @@ gt\pred      0     1      2     3     4     5
 
 ```python
 result.StarPQ, result.sq, result.rq  # 0.397, 0.595, 0.667: StarPQ = SQ x RQ
-result.TP, result.FP, result.FN      # 3, 2, 1: RQ = TP / (TP + 0.5 x FP + 0.5 x FN)
-result.components                    # frozenset of CleanComponent | SplitComponent | MergeComponent
-result.to_json()                     # all metrics and counts as a JSON-serialisable dict
+result.TP, result.FP, result.FN  # 3, 2, 1: RQ = TP / (TP + 0.5 x FP + 0.5 x FN)
+result.components  # frozenset of CleanComponent | SplitComponent | MergeComponent
+result.to_json()  # all metrics and counts as a JSON-serialisable dict
 
 # Rescore the same components without recomputing them. With lambda_split = 0 the split's
 # two extra predictions are forgiven: RQ = 3 / (3 + 0.5 x 1) = 0.857
