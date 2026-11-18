@@ -721,6 +721,7 @@ class StarPQResult:
         return {
             "lambda_merge": self.lambda_merge,
             "lambda_split": self.lambda_split,
+            "star_threshold": self.star_threshold,
             "instance_lambda_merge": {
                 str(label): value for label, value in sorted(self.instance_lambda_merge.items())
             },
