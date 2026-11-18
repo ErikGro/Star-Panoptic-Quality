@@ -53,7 +53,7 @@ class PlotConfig:
     reverse_x: bool = True  # offset 0 on the right, where the animation ends
     max_offset: int | None = None  # truncates the x-axis to hide the start of the animation
     y_limits: tuple[float, float] = (0.0, 1.0)
-    value_labels: bool = True  # an end dot and the value at offset 0 on each curve
+    value_labels: bool = True  # an end dot on each curve at offset 0
     figure_size: tuple[float, float] = (8.0, 4.5)
     dpi: int = 150
 
@@ -84,8 +84,8 @@ def plot_curve(
     label: str,
     value_side: Literal["left", "right"] | None,
 ) -> None:
-    """A curve over ascending offsets. With `value_side`, also an end dot and the value at
-    offset 0, the original layout.
+    """A curve over ascending offsets. With `value_side`, also an end dot at offset 0, the
+    original layout.
     """
 
     axes.plot(
@@ -101,7 +101,9 @@ def plot_curve(
     if value_side is None:
         return
 
-    axes.plot(0, values[0], color=color, markersize=5, markeredgecolor=SURFACE, zorder=4)
+    axes.plot(
+        0, values[0], marker="o", color=color, markersize=5, markeredgecolor=SURFACE, zorder=4
+    )
     # axes.annotate(
     #     f"{values[0]:.3f}",
     #     (0, values[0]),

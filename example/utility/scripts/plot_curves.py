@@ -14,7 +14,7 @@ OUTPUT_DIR = ASSETS_DIR / "image_shift"
 OUTPUT_PATH = OUTPUT_DIR / "shift_score_plot.png"
 RQ_SQ_OUTPUT_PATH = OUTPUT_DIR / "shift_score_plot_rq.png"
 MAX_OFFSET: int | None = 125  # px left of the original layout, None = plot every frame
-SUBPIXELS = 2  # scored offsets per px, so a jump in a score is 1/8 px wide in the plot
+SUBPIXELS = 2  # scored offsets per px, so a jump in a score is 1/2 px wide in the plot
 
 
 def main() -> None:

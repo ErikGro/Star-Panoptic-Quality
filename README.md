@@ -30,7 +30,6 @@ which also shows the input image.
 
 ```python
 from StarPQ import GroundTruthMap, PredictionMap, evaluate_StarPQ, format_report
-from utility import load_sample
 
 result = evaluate_StarPQ(
     GroundTruthMap(ground_truth_instance_map),
@@ -41,7 +40,7 @@ print(format_report(result))
 
 ```text
 # Metrics: StarPQ = SQ x RQ
-StarPQ = 0.397  (SQ = 0.595, RQ = 0.667, λ_split = 1, λ_merge = 1)
+StarPQ = 0.397  (SQ = 0.595, RQ = 0.667, λ_split = 1, λ_merge = 1, star_threshold = 0)
 components: 3 (clean = 1, split = 1, merge = 1)
 unmatched ground truth segments: 0
 unmatched prediction segments: 0

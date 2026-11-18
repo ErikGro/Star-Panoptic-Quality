@@ -505,6 +505,7 @@ class StarPQResult:
     unmatched_ground_truth_segments: frozenset[SegmentId]
     lambda_merge: float
     lambda_split: float
+    star_threshold: float
     # Overrides of the two lambdas above for single ground-truth segments, by segment id.
     # Compared, but left out of the hash, because a mapping is unhashable.
     instance_lambda_merge: Mapping[SegmentId, float] = field(default_factory=dict, hash=False)
@@ -704,7 +705,8 @@ class StarPQResult:
         return "\n".join(
             [
                 f"{self.__repr__()}, "
-                f"λ_split = {self.lambda_split:g}, λ_merge = {self.lambda_merge:g})",
+                f"λ_split = {self.lambda_split:g}, λ_merge = {self.lambda_merge:g}, "
+                f"star_threshold = {self.star_threshold:g})",
                 *instance_lambdas,
                 f"components: {self.num_components} ({counts})",
                 f"unmatched ground truth segments: {self.num_unmatched_ground_truth_segments}",
@@ -1095,6 +1097,7 @@ def build_result(
     graph: CandidateGraph,
     lambda_merge: float,
     lambda_split: float,
+    star_threshold: float,
     instance_lambda_merge: Mapping[SegmentId, float] | None = None,
     instance_lambda_split: Mapping[SegmentId, float] | None = None,
 ) -> StarPQResult:
@@ -1125,6 +1128,7 @@ def build_result(
         ),
         lambda_merge=lambda_merge,
         lambda_split=lambda_split,
+        star_threshold=star_threshold,
         instance_lambda_merge=instance_lambda_merge or {},
         instance_lambda_split=instance_lambda_split or {},
     )
@@ -1188,6 +1192,7 @@ def evaluate_StarPQ(
         star_forest,
         lambda_merge,
         lambda_split,
+        star_threshold,
         instance_lambda_merge,
         instance_lambda_split,
     )
