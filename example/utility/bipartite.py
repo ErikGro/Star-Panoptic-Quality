@@ -34,7 +34,7 @@ BEND = -0.2  # arc3 rad of a bidirectional pair: the reference's edge above, the
 # Along a directed edge from the leaf, as its label is the leaf's coverage. Undirected: halfway.
 DIRECTED_LABEL_AT = 0.4
 FIGURE_HEIGHT = 9.0  # inches
-DPI = 150
+DPI = 60
 FONT_SIZE = 14
 
 type Point = tuple[float, float]  # (x, y) in canvas pixels, y pointing down
