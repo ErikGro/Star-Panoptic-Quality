@@ -18,6 +18,7 @@ SUBPIXELS = 2  # scored offsets per px, so a jump in a score is 1/2 px wide in t
 
 
 def main() -> None:
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     sequence = evaluate_image_shift_sequence(subpixels=SUBPIXELS)
     figure = plot_shift_sequence(
         # sequence, PlotConfig(dpi=300, max_offset=MAX_OFFSET, lambda_configs=((0, 0), (1, 1)))
