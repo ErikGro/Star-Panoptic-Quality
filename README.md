@@ -1,4 +1,5 @@
 # Star Panoptic Quality (StarPQ) - Official Implementation
+Accompanying Implementation for the manuscript [https://arxiv.org/abs/2611.27913v1](https://arxiv.org/abs/2611.27913v1).
 
 ## Getting started
 
@@ -87,3 +88,18 @@ result.with_lambdas(lambda_split=0, lambda_merge=1).rq
 
 `evaluate_pq` and `evaluate_global_iou` take the same two maps and compute the panoptic quality
 and global IoU baselines.
+
+
+### Acknowledgement - Please cite when referenced in your work/research
+
+```
+@misc{großkopf2026starpanopticqualityselectively,
+      title={Star Panoptic Quality: Selectively Evaluating Split and Merged Instances}, 
+      author={Erik Großkopf and Paula Tamara Buzduga and Hendrik Möller and Florian Kofler},
+      year={2026},
+      eprint={2611.27913},
+      archivePrefix={arXiv},
+      primaryClass={cs.CV},
+      url={https://arxiv.org/abs/2611.27913}, 
+}
+```
