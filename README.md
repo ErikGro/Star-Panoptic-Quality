@@ -3,7 +3,7 @@ Accompanying Implementation for the manuscript [https://arxiv.org/abs/2611.27913
 
 ## Getting started
 
-Requires [uv](https://docs.astral.sh/uv/) and Python ≥ 3.14.
+Requires [uv](https://docs.astral.sh/uv/) and Python ≥ 3.12.
 
 ```bash
 uv sync # create the environment from uv.lock

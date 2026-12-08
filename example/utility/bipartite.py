@@ -4,6 +4,8 @@ of mass. The overlap graph, the candidate graph and the star forest share the la
 figures line up.
 """
 
+from __future__ import annotations
+
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property

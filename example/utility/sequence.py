@@ -6,6 +6,8 @@ With `subpixels` the step can be a fraction of a pixel.
 render_frames writes the same frames as PNGs and a GIF.
 """
 
+from __future__ import annotations
+
 from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import cache, cached_property

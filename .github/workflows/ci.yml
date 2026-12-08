@@ -7,6 +7,12 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.12", "3.13", "3.14"]
+    env:
+      # Read by every uv command below, overriding .python-version.
+      UV_PYTHON: ${{ matrix.python }}
     steps:
       - uses: actions/checkout@v5
 

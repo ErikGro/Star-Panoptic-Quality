@@ -7,6 +7,8 @@ the reference shows which reference instances that expert split or merged. The s
 that did neither is the instance lambda of such an instance.
 """
 
+from __future__ import annotations
+
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
