@@ -38,3 +38,7 @@ jobs:
 
       - name: Test
         run: uv run pytest
+
+      - name: Test on the oldest supported numpy
+        if: matrix.python == '3.12'
+        run: uv run --locked --with numpy==1.26.4 pytest

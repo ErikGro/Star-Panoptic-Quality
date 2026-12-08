@@ -18,7 +18,7 @@ uv run pyrefly check       # type check
 uv run pytest              # tests
 ```
 
-The only dependency of the core metric module is numpy.
+The only dependency of the core metric module is numpy (≥ 1.26).
 
 ## Usage
 
