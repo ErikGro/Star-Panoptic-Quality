@@ -11,25 +11,6 @@ pip install git+https://github.com/ErikGro/Star-Panoptic-Quality
 uv add git+https://github.com/ErikGro/Star-Panoptic-Quality
 ```
 
-## Getting started
-
-Requires [uv](https://docs.astral.sh/uv/) and Python ≥ 3.12.
-
-```bash
-uv sync # create the environment from uv.lock
-```
-
-Run checks:
-
-```bash
-uv run ruff format .       # format
-uv run ruff check --fix .  # lint
-uv run pyrefly check       # type check
-uv run pytest              # tests
-```
-
-The only dependency of the core metric module is numpy (≥ 1.26).
-
 ## Usage
 
 StarPQ scores one class at a time. Each input is an `int32` label map of the same shape, where
@@ -149,6 +130,25 @@ example/               notebooks, run with example/ as the working directory
   split_merge_metaballs.ipynb         seeded instances that split and merge over time, interactive viewer
   utility/                            loading, scenes, simulation and plotting for the notebooks
   utility/scripts/                    regenerate the assets and figures, run from the repo root
+```
+
+## Development
+
+Requires [uv](https://docs.astral.sh/uv/) and Python ≥ 3.12.
+
+```bash
+uv sync # create the environment from uv.lock
+```
+
+`uv sync` also installs what the example notebooks need.
+
+Run checks:
+
+```bash
+uv run ruff format .       # format
+uv run ruff check --fix .  # lint
+uv run pyrefly check       # type check
+uv run pytest              # tests
 ```
 
 ## Acknowledgement - Please cite when referenced in your work/research
