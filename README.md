@@ -1,6 +1,16 @@
 # Star Panoptic Quality (StarPQ) - Official Implementation
 Accompanying Implementation for the manuscript [https://arxiv.org/abs/2611.27913v1](https://arxiv.org/abs/2611.27913v1).
 
+## Installation
+
+Requires Python ≥ 3.12. Installs StarPQ and its only dependency, numpy.
+
+```bash
+pip install git+https://github.com/ErikGro/Star-Panoptic-Quality
+# or, in a uv project
+uv add git+https://github.com/ErikGro/Star-Panoptic-Quality
+```
+
 ## Getting started
 
 Requires [uv](https://docs.astral.sh/uv/) and Python ≥ 3.12.

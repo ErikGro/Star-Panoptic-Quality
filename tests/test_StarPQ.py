@@ -87,6 +87,32 @@ def test_merge_is_one_component_covering_several_ground_truth_leaves() -> None:
     assert result.sq == pytest.approx(5 / 6)
 
 
+def test_3d_volume_is_scored_like_an_image() -> None:
+    ground_truth = np.zeros((4, 2, 2), dtype=np.int32)
+    ground_truth[0:2] = 1
+    ground_truth[2] = 2
+    ground_truth[3] = 3
+
+    prediction = np.zeros((4, 2, 2), dtype=np.int32)
+    prediction[0:2, :, 0] = 1  # ground truth 1 split along x
+    prediction[0:2, :, 1] = 2
+    prediction[2:4] = 3  # ground truths 2 and 3 merged along z
+
+    result = evaluate_StarPQ(GroundTruthMap(ground_truth), PredictionMap(prediction))
+
+    assert result.components == frozenset(
+        {
+            SplitComponent(SegmentId(1), frozenset({SegmentId(1), SegmentId(2)})),
+            MergeComponent(SegmentId(3), frozenset({SegmentId(2), SegmentId(3)})),
+        }
+    )
+    assert result.sq == 1.0
+    assert result.rq == pytest.approx(2 / 3)  # TP = 2, FP = 1, FN = 1
+    assert result == evaluate_StarPQ(
+        GroundTruthMap(ground_truth.ravel()), PredictionMap(prediction.ravel())
+    )
+
+
 def test_non_contiguous_labels_do_not_create_phantom_segments() -> None:
     # label 2 is absent from both maps; it must not be counted as an unmatched segment
     result = evaluate([1, 1, 0, 3, 3, 3], [1, 1, 0, 3, 3, 3])
