@@ -122,15 +122,11 @@ and global IoU baselines.
 src/StarPQ/StarPQ.py   the whole metric: overlap table → candidate graph → star forest → result,
                        plus evaluate_pq (as panopticapi) and evaluate_global_iou
 tests/                 StarPQ, PQ (checked against a panopticapi reference) and global IoU
-example/               notebooks, run with example/ as the working directory
-  simple_example.ipynb                the example above: a clean, a split and a merge component
-  bipartite_example.ipynb             each pipeline step as a bipartite graph; exact vs. heuristic
-  expert_disagreement_example.ipynb   instance lambdas derived from three expert annotations
-  shift_sequence_example.ipynb        StarPQ, PQ and global IoU as a prediction slides onto the reference
-  split_merge_metaballs.ipynb         seeded instances that split and merge over time, interactive viewer
-  utility/                            loading, scenes, simulation and plotting for the notebooks
-  utility/scripts/                    regenerate the assets and figures, run from the repo root
+example/               example notebooks
 ```
+
+The notebooks, how to run them, and an animated split and merge simulation are described in
+[`example/README.md`](example/README.md).
 
 ## Development
 
@@ -139,8 +135,6 @@ Requires [uv](https://docs.astral.sh/uv/) and Python ≥ 3.12.
 ```bash
 uv sync # create the environment from uv.lock
 ```
-
-`uv sync` also installs what the example notebooks need.
 
 Run checks:
 

@@ -217,12 +217,12 @@ def frame_summary(lineage: Lineage, frame: int) -> str:
     return f"frame {frame} / {len(lineage.track_maps) - 1} · {num_instances} instances{summary}"
 
 
-def draw_image(run: Run, frame: int) -> Figure:
+def draw_image(run: Run, frame: int, figure_width: float = FIGURE_WIDTH) -> Figure:
     """The frame edge to edge, with the events of the last HIGHLIGHT_FRAMES frames outlined."""
 
     rgb = frame_rgb(run, frame)
     height, width = rgb.shape[:2]
-    figure = Figure(figsize=(FIGURE_WIDTH, FIGURE_WIDTH * height / width), dpi=FIGURE_DPI)
+    figure = Figure(figsize=(figure_width, figure_width * height / width), dpi=FIGURE_DPI)
     axes = figure.add_axes((0, 0, 1, 1))
     axes.imshow(rgb, interpolation="bilinear")
     axes.set_axis_off()
@@ -265,11 +265,11 @@ def draw_image(run: Run, frame: int) -> Figure:
     return figure
 
 
-def draw_timeline(lineage: Lineage, frame: int) -> Figure:
+def draw_timeline(lineage: Lineage, frame: int, figure_width: float = FIGURE_WIDTH) -> Figure:
     """Every event over time, one row per kind, and a line at the current frame."""
 
     figure = Figure(
-        figsize=(FIGURE_WIDTH, TIMELINE_HEIGHT),
+        figsize=(figure_width, TIMELINE_HEIGHT),
         dpi=FIGURE_DPI,
         facecolor=SURFACE,
         layout="constrained",
