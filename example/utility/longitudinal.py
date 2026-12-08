@@ -3,9 +3,9 @@ and browse the frames in an ipywidgets viewer.
 
 A simulation only returns, per frame, the signed distance to the instance outlines. The
 foreground is where it is at least 0, and instances are its connected components. Every event
-comes from how the components of consecutive frames overlap, so a highlighted event is exactly
-what a connected-component evaluation sees. The distance near an outline gives each pixel's
-coverage, which anti-aliases the rendered edges.
+is a split or merge component of StarPQ between consecutive frames, so a highlighted event is
+exactly what StarPQ counts as one. The distance near an outline gives each pixel's coverage,
+which anti-aliases the rendered edges.
 """
 
 from collections import Counter
@@ -21,7 +21,13 @@ from matplotlib.colors import hsv_to_rgb
 from matplotlib.figure import Figure
 from scipy.ndimage import binary_dilation, grey_dilation
 
-from StarPQ import SegmentLabels
+from StarPQ import (
+    CleanComponent,
+    GroundTruthMap,
+    PredictionMap,
+    SegmentLabels,
+    evaluate_StarPQ,
+)
 from utility.samples import label_instances
 
 # (frames, height, width), the signed distance to the outlines in pixels, >= 0 inside
@@ -29,7 +35,7 @@ type Fields = npt.NDArray[np.float32]
 type Coverage = npt.NDArray[np.uint8]  # (frames, height, width), FULL_COVERAGE = fully inside
 type Simulate = Callable[[int, bool, bool], Fields]  # (seed, splits, merges) -> fields
 
-type EventKind = Literal["split", "merge", "split_and_merge", "appear", "vanish"]
+type EventKind = Literal["split", "merge", "appear", "vanish"]
 
 HIGHLIGHT_FRAMES = 3  # an event stays outlined for this many frames, fading out
 GOLDEN_RATIO_CONJUGATE = 0.618034  # hue step that keeps consecutive track colors apart
@@ -39,6 +45,8 @@ FIGURE_DPI = 120
 FIGURE_WIDTH = 7.5  # inches, 900 px at FIGURE_DPI
 TIMELINE_HEIGHT = 1.5  # inches
 OUTLINE_REACH = 2  # px around the children in which their outline is traced
+LABEL_CLEARANCE = 0.08  # fraction of the image width; closer labels are stacked
+LABEL_STACK_OFFSET = 11  # points between stacked labels
 MUTED_INK = "#898781"
 SURFACE = "#fcfcfb"
 
@@ -74,9 +82,8 @@ class EventStyle:
 
 # Color and line style both encode the kind, so the outlines stay apart without color vision.
 EVENT_STYLES: dict[EventKind, EventStyle] = {
-    "split": EventStyle("split", "#E69F00", "solid", "^", 2),
-    "merge": EventStyle("merge", "#0072B2", "dashed", "v", 1),
-    "split_and_merge": EventStyle("split + merge", "#CC79A7", "dotted", "D", 0),
+    "split": EventStyle("split", "#E69F00", "solid", "^", 1),
+    "merge": EventStyle("merge", "#0072B2", "dashed", "v", 0),
 }
 
 
@@ -86,58 +93,11 @@ def label_sequence(masks: npt.NDArray[np.bool_]) -> SegmentLabels:
     return np.stack([label_instances(mask)[0] for mask in masks])
 
 
-def overlap_groups(
-    previous_labels: SegmentLabels, labels: SegmentLabels
-) -> list[tuple[tuple[int, ...], tuple[int, ...]]]:
-    """The connected groups of the bipartite graph whose edges are overlapping components of
-    two frames, as (previous labels, current labels). Components without overlap form a group
-    with an empty other side. Assumes consecutive labels 1 to n, as label_instances gives.
-    """
-
-    num_previous, num_current = int(previous_labels.max()), int(labels.max())
-    both = (previous_labels > 0) & (labels > 0)
-    keys = np.unique(previous_labels[both].astype(np.int64) * (num_current + 1) + labels[both])
-    previous_ids, current_ids = np.divmod(keys, num_current + 1)
-
-    # Union-find over the nodes: previous label p is node p - 1, current label c is node
-    # num_previous + c - 1.
-    parents = list(range(num_previous + num_current))
-
-    def root(node: int) -> int:
-        while parents[node] != node:
-            parents[node] = parents[parents[node]]
-            node = parents[node]
-        return node
-
-    for previous_id, current_id in zip(previous_ids.tolist(), current_ids.tolist(), strict=True):
-        parents[root(previous_id - 1)] = root(num_previous + current_id - 1)
-
-    groups: dict[int, tuple[list[int], list[int]]] = {}
-    for previous_id in range(1, num_previous + 1):
-        groups.setdefault(root(previous_id - 1), ([], []))[0].append(previous_id)
-    for current_id in range(1, num_current + 1):
-        groups.setdefault(root(num_previous + current_id - 1), ([], []))[1].append(current_id)
-    return [(tuple(previous), tuple(current)) for previous, current in groups.values()]
-
-
-def event_kind(num_parents: int, num_children: int) -> EventKind:
-    match num_parents, num_children:
-        case 0, _:
-            return "appear"
-        case _, 0:
-            return "vanish"
-        case 1, _:
-            return "split"
-        case _, 1:
-            return "merge"
-        case _:
-            return "split_and_merge"
-
-
 def track_lineage(label_maps: SegmentLabels) -> Lineage:
-    """A component that overlaps exactly one component of the previous frame, and is its only
-    overlap, continues that track. Every other component starts a new track, and its overlap
-    group becomes an event.
+    """Scores each pair of consecutive frames with StarPQ, frame t - 1 as the ground truth and
+    frame t as the prediction. A clean component continues its track. A split or merge
+    component becomes an event, and its segments in frame t start new tracks. Unmatched
+    segments appear or vanish.
     """
 
     first_labels = label_maps[0]
@@ -148,18 +108,35 @@ def track_lineage(label_maps: SegmentLabels) -> Lineage:
 
     for frame in range(1, len(label_maps)):
         previous_labels, labels = label_maps[frame - 1], label_maps[frame]
+        result = evaluate_StarPQ(GroundTruthMap(previous_labels), PredictionMap(labels))
         previous_label_to_track = label_to_track
         label_to_track = np.zeros(int(labels.max()) + 1, dtype=np.int32)
-        for previous_group, group in overlap_groups(previous_labels, labels):
-            parent_tracks = tuple(int(previous_label_to_track[label]) for label in previous_group)
-            if len(previous_group) == 1 and len(group) == 1:
-                label_to_track[group[0]] = parent_tracks[0]
+
+        # Sorted, so new track ids do not depend on the iteration order of a frozenset.
+        for component in sorted(result.components, key=lambda c: min(c.prediction_segments)):
+            parent_tracks = tuple(
+                int(previous_label_to_track[segment])
+                for segment in sorted(component.ground_truth_segments)
+            )
+            if isinstance(component, CleanComponent):
+                label_to_track[component.prediction] = parent_tracks[0]
                 continue
-            child_tracks = tuple(range(next_track, next_track + len(group)))
-            next_track += len(group)
-            label_to_track[list(group)] = child_tracks
-            kind = event_kind(len(parent_tracks), len(child_tracks))
-            events.append(Event(frame, kind, parent_tracks, child_tracks))
+            children = sorted(component.prediction_segments)
+            child_tracks = tuple(range(next_track, next_track + len(children)))
+            next_track += len(children)
+            label_to_track[children] = child_tracks
+            events.append(Event(frame, component.type, parent_tracks, child_tracks))
+
+        for segment in sorted(result.unmatched_prediction_segments):
+            label_to_track[segment] = next_track
+            events.append(Event(frame, "appear", (), (next_track,)))
+            next_track += 1
+        for segment in sorted(result.unmatched_ground_truth_segments):
+            events.append(Event(frame, "vanish", (int(previous_label_to_track[segment]),), ()))
+
+        untracked = np.flatnonzero(label_to_track[1:] == 0) + 1
+        if untracked.size:
+            raise RuntimeError(f"segments {untracked.tolist()} of frame {frame} got no track")
         track_maps.append(label_to_track[labels])
 
     return Lineage(np.stack(track_maps), tuple(events))
@@ -228,6 +205,7 @@ def draw_image(run: Run, frame: int, figure_width: float = FIGURE_WIDTH) -> Figu
     axes.set_axis_off()
 
     track_map = run.lineage.track_maps[frame]
+    label_anchors: list[tuple[float, float]] = []
     for event in run.lineage.events:
         age = frame - event.frame
         style = EVENT_STYLES.get(event.kind)
@@ -250,10 +228,18 @@ def draw_image(run: Run, frame: int, figure_width: float = FIGURE_WIDTH) -> Figu
             alpha=alpha,
         )
         rows, columns = np.nonzero(children)
+        anchor = (float(columns.mean()), float(rows.min()))
+        # Labels of nearby events would overlap, so a later one moves up.
+        clearance = LABEL_CLEARANCE * width
+        num_below = sum(
+            abs(anchor[0] - other[0]) < clearance and abs(anchor[1] - other[1]) < clearance
+            for other in label_anchors
+        )
+        label_anchors.append(anchor)
         axes.annotate(
             style.label,
-            (float(columns.mean()), float(rows.min())),
-            xytext=(0, 4),
+            anchor,
+            xytext=(0, 4 + LABEL_STACK_OFFSET * num_below),
             textcoords="offset points",
             color=style.color,
             alpha=alpha,

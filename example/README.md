@@ -31,10 +31,12 @@ utility/scripts/                    regenerate the assets and figures, run from 
 
 `split_merge_metaballs.ipynb` simulates instances as a metaball field. Cells divide (splits) and
 tumors grow and fuse (merges). Both processes can be switched on and off, and every run is
-seeded. Instances are the connected components of each frame. When one splits or merges, its
-new instances are outlined: splits in orange and solid, merges in blue and dashed, both at once
-in purple and dotted. The strip below marks every event over time. In the notebook, a viewer
-with checkboxes, a seed, a frame slider and a play button runs any setting.
+seeded. Instances are the connected components of each frame. Each pair of consecutive frames
+is scored with StarPQ, the earlier frame as the ground truth and the later one as the
+prediction, and every split or merge component is an event. Its new instances are outlined:
+splits in orange and solid, merges in blue and dashed. The strip below marks every event over
+time. In the notebook, a viewer with checkboxes, a seed, a frame slider and a play button runs
+any setting.
 
 The GIF shows seed 0 with both processes on. To regenerate it:
 
