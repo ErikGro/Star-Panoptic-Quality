@@ -146,7 +146,8 @@ example/               notebooks, run with example/ as the working directory
   bipartite_example.ipynb             each pipeline step as a bipartite graph; exact vs. heuristic
   expert_disagreement_example.ipynb   instance lambdas derived from three expert annotations
   shift_sequence_example.ipynb        StarPQ, PQ and global IoU as a prediction slides onto the reference
-  utility/                            loading, scenes and plotting for the notebooks
+  split_merge_metaballs.ipynb         seeded instances that split and merge over time, interactive viewer
+  utility/                            loading, scenes, simulation and plotting for the notebooks
   utility/scripts/                    regenerate the assets and figures, run from the repo root
 ```
 
